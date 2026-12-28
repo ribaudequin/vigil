@@ -1,0 +1,9 @@
+<svg width="1024" height="1024" viewBox="0 0 800 800" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Vigil">
+  <title>Vigil — tray icon (B smooth)</title>
+  <desc>Compact dark rounded field with a thick pale diamond ring, cyan pupil and pale glint; transparent outside the field.</desc>
+  <rect x="20" y="20" width="760" height="760" rx="180" fill="#0E151E"/>
+  <path d="M400 150 L672 400 L400 650 L128 400 Z" fill="#F2F7FB" stroke="#F2F7FB" stroke-width="72" stroke-linejoin="round"/>
+  <path d="M400 244 L560 400 L400 556 L240 400 Z" fill="#0E151E" stroke="#0E151E" stroke-width="36" stroke-linejoin="round"/>
+  <circle cx="400" cy="400" r="100" fill="#5FD4E8"/>
+  <circle cx="352" cy="352" r="22" fill="#F2F7FB"/>
+</svg>

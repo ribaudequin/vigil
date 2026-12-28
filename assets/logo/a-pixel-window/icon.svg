@@ -1,0 +1,18 @@
+<svg width="1024" height="1024" viewBox="0 0 800 800" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Vigil">
+  <title>Vigil — Pixel Window</title>
+  <desc>A stepped pale pixel window holds a dark pixel eye with a cyan iris and a pale glint.</desc>
+  <rect x="40" y="40" width="720" height="720" rx="170" fill="#0E151E"/>
+  <path fill="#F2F7FB" d="M280 120H520V160H600V200H640V240H680V560H640V600H600V640H520V680H280V640H200V600H160V560H120V240H160V200H200V160H280Z"/>
+  <g fill="#0E151E">
+    <rect x="320" y="240" width="160" height="40"/>
+    <rect x="240" y="280" width="320" height="40"/>
+    <rect x="200" y="320" width="400" height="40"/>
+    <rect x="160" y="360" width="480" height="80"/>
+    <rect x="200" y="440" width="400" height="40"/>
+    <rect x="240" y="480" width="320" height="40"/>
+    <rect x="320" y="520" width="160" height="40"/>
+  </g>
+  <rect x="320" y="320" width="160" height="160" fill="#5FD4E8"/>
+  <rect x="360" y="360" width="80" height="80" fill="#0E151E"/>
+  <rect x="320" y="320" width="40" height="40" fill="#F2F7FB"/>
+</svg>

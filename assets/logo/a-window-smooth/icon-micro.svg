@@ -1,0 +1,8 @@
+<svg width="1024" height="1024" viewBox="0 0 800 800" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Vigil">
+  <title>Vigil — Smooth Window (small-size variant)</title>
+  <desc>Optical variant for 16-24 px: rounded window, large cyan iris and dark pupil, no glint.</desc>
+  <rect x="40" y="40" width="720" height="720" rx="170" fill="#0E151E"/>
+  <rect x="120" y="120" width="560" height="560" rx="164" fill="#F2F7FB"/>
+  <circle cx="400" cy="400" r="120" fill="#5FD4E8"/>
+  <circle cx="400" cy="400" r="44" fill="#0E151E"/>
+</svg>

@@ -1,0 +1,10 @@
+<svg width="1024" height="1024" viewBox="0 0 800 800" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Vigil">
+  <title>Vigil — Smooth Window</title>
+  <desc>A rounded pale window holds a smooth dark almond eye with a cyan iris and pale glint.</desc>
+  <rect x="40" y="40" width="720" height="720" rx="170" fill="#0E151E"/>
+  <rect x="120" y="120" width="560" height="560" rx="164" fill="#F2F7FB"/>
+  <path d="M160 400 C240 180 560 180 640 400 C560 620 240 620 160 400 Z" fill="#0E151E"/>
+  <circle cx="400" cy="400" r="92" fill="#5FD4E8"/>
+  <circle cx="400" cy="400" r="42" fill="#0E151E"/>
+  <circle cx="356" cy="356" r="18" fill="#F2F7FB"/>
+</svg>
