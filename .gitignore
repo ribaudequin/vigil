@@ -1,0 +1,52 @@
+# Rust build output
+/target/
+**/target/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Local environment and logs
+.env
+.env.*
+*.log
+
+# Packaging output
+/dist/
+/release/
+*.AppImage
+*.deb
+*.rpm
+*.dmg
+*.exe
+
+# Local-only agent instructions and project memory.
+# These files are never part of the repository. They are named explicitly
+# because a pattern cannot untrack a file Git already tracks.
+AGENTS.md
+CLAUDE.md
+MEMORY.md
+MEMORY-ARCHIVE.md
+SUMMARY.md
+TODO.md
+PLAN.md
+PLAN-*.md
+PLANO.md
+
+# Local memory snapshots and agent workspace state.
+MEMORY/
+.memory-snapshots/
+.freebuff/
+scripts/snapshot-memory.sh
+
+# Any other local Markdown notes stay out of the repository.
+*.md
+!README.md
+!SECURITY.md
+!docs/**/*.md
+!.github/**/*.md
