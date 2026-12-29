@@ -12,6 +12,10 @@ use crate::{Bar, INTERVAL_1H, INTERVAL_15M, Market};
 /// regular session are used. A 1-hour bar is emitted only when all four 15-minute slots
 /// (`bucket + 0/900/1800/2700` seconds) exist. Partial buckets, out-of-session bars and
 /// other intervals are ignored. Output is sorted by timestamp.
+///
+/// The input OHLC is already split-adjusted while `close` is the raw price, so the 1-hour
+/// bar is built in the adjusted basis: `close` equals `adj_close` and never mixes the two.
+/// A raw 1-hour close cannot be recovered from the adjusted open/high/low.
 pub fn resample_complete_15m_to_1h(market: Market, bars: &[Bar]) -> Vec<Bar> {
     let tz = market.timezone();
     let mut buckets: BTreeMap<i64, [Option<&Bar>; 4]> = BTreeMap::new();
@@ -73,7 +77,7 @@ pub fn resample_complete_15m_to_1h(market: Market, bars: &[Bar]) -> Vec<Bar> {
             open: first.open.filter(|value| value.is_finite()),
             high,
             low,
-            close: last.close,
+            close: last.adj_close,
             adj_close: last.adj_close,
             volume,
             currency: first.currency.clone(),
@@ -122,7 +126,8 @@ mod tests {
         assert_eq!(hour.open, Some(99.5));
         assert_eq!(hour.high, Some(104.0));
         assert_eq!(hour.low, Some(99.0));
-        assert_eq!(hour.close, 103.0);
+        // Same adjusted basis as the OHLC: the raw close is not recoverable here.
+        assert_eq!(hour.close, 51.5);
         assert_eq!(hour.adj_close, 51.5);
         assert_eq!(hour.volume, Some(40.0));
         assert_eq!(hour.currency, "USD");

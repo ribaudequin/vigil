@@ -273,6 +273,12 @@ impl Store {
     }
 
     /// Insert or update bars in one transaction, keyed by `(asset, interval_seconds, ts)`.
+    ///
+    /// The stored `close` keeps its value while the row's `adj_close` stays the same. Yahoo
+    /// reports splits only inside the requested range, so a repeated backfill can see bars
+    /// without their split event and offer an already adjusted `close`; rewriting it would
+    /// silently change the raw close of a bar that did not change. A real correction (or a
+    /// new split) moves `adj_close` and is written.
     pub fn save_bars(&mut self, bars: &[Bar]) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
         {
@@ -281,7 +287,11 @@ impl Store {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT(asset, interval_seconds, ts) DO UPDATE SET
                      open = excluded.open, high = excluded.high, low = excluded.low,
-                     close = excluded.close, adj_close = excluded.adj_close, volume = excluded.volume,
+                     close = CASE
+                         WHEN bars.adj_close = excluded.adj_close THEN bars.close
+                         ELSE excluded.close
+                     END,
+                     adj_close = excluded.adj_close, volume = excluded.volume,
                      currency = excluded.currency, source = excluded.source",
             )?;
             for bar in bars {
@@ -341,12 +351,21 @@ impl Store {
         since_ts: Option<i64>,
         until_ts: Option<i64>,
     ) -> Result<Vec<Bar>, StoreError> {
-        Ok(self
-            .load_bars(asset, INTERVAL_1H)?
-            .into_iter()
-            .filter(|bar| since_ts.is_none_or(|since| bar.ts >= since))
-            .filter(|bar| until_ts.is_none_or(|until| bar.ts < until))
-            .collect())
+        let mut stmt = self.conn.prepare(
+            "SELECT asset, interval_seconds, ts, open, high, low, close, adj_close, volume, currency, source
+             FROM bars
+             WHERE asset = ?1 AND interval_seconds = ?2
+               AND (?3 IS NULL OR ts >= ?3)
+               AND (?4 IS NULL OR ts < ?4)
+             ORDER BY ts ASC",
+        )?;
+        let bars = stmt
+            .query_map(
+                params![asset, INTERVAL_1H, since_ts, until_ts],
+                Self::map_bar,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(bars)
     }
 
     /// Assets that have at least one 3600-second bar, sorted by key.
@@ -642,6 +661,33 @@ mod tests {
         store.save_bars(&[updated.clone()]).expect("upsert");
         let edp = store.load_bars("EDP", INTERVAL_1H).expect("load");
         assert_eq!(edp, vec![updated, stock_late]);
+    }
+
+    #[test]
+    fn upsert_keeps_raw_close_while_adj_close_is_unchanged() {
+        let mut store = Store::open_in_memory().expect("open");
+        // First write sees the split event and stores the raw close (adjusted 102.5 x 4).
+        let mut pre_split = stock_bar("NVDA", INTERVAL_1D, 1_700_000_000, 410.0);
+        pre_split.adj_close = 102.5;
+        store.save_bars(&[pre_split.clone()]).expect("save");
+
+        // A repeated backfill without the split event offers an adjusted close; it must not
+        // overwrite the raw close of the unchanged bar.
+        let mut replayed = pre_split.clone();
+        replayed.close = 102.5;
+        store.save_bars(&[replayed]).expect("replay");
+        let stored = store.load_bars("NVDA", INTERVAL_1D).expect("load");
+        assert_eq!(stored[0].close, 410.0);
+        assert_eq!(stored[0].adj_close, 102.5);
+
+        // A real correction moves adj_close and is written with its own close.
+        let mut corrected = pre_split;
+        corrected.adj_close = 103.0;
+        corrected.close = 103.0;
+        store.save_bars(&[corrected]).expect("corrected");
+        let stored = store.load_bars("NVDA", INTERVAL_1D).expect("load");
+        assert_eq!(stored[0].close, 103.0);
+        assert_eq!(stored[0].adj_close, 103.0);
     }
 
     #[test]

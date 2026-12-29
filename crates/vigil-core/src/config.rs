@@ -111,12 +111,7 @@ impl Config {
         for c in &self.crypto {
             check_symbol(&mut issues, &format!("crypto[{}].symbol", c.id), &c.symbol);
             check_name(&mut issues, &format!("crypto[{}].name", c.id), &c.name);
-            if c.id.trim().is_empty() {
-                issues.push(issue(
-                    &format!("crypto[{}].id", c.id),
-                    "provider id must not be empty",
-                ));
-            }
+            check_provider_id(&mut issues, &format!("crypto[{}].id", c.id), &c.id);
             let key = normalize_key(&c.symbol);
             if !seen.insert(key.clone()) {
                 issues.push(issue(&format!("crypto[{key}]"), "duplicate asset key"));
@@ -224,6 +219,21 @@ fn check_symbol(issues: &mut Vec<ValidationIssue>, field: &str, symbol: &str) {
         issues.push(issue(
             field,
             "ticker must be 1-10 characters: letters, digits, dot or dash",
+        ));
+    }
+}
+
+/// CoinGecko ids go into the request path and query, so keep them to the slugs the API uses.
+fn check_provider_id(issues: &mut Vec<ValidationIssue>, field: &str, id: &str) {
+    let ok = !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !ok {
+        issues.push(issue(
+            field,
+            "provider id must be 1-64 characters: lowercase letters, digits or dash",
         ));
     }
 }
@@ -486,6 +496,24 @@ mod tests {
         );
         assert!(fields.contains(&"alerts.crypto"), "{fields:?}");
         assert!(fields.contains(&"alerts.asset[NOPE]"), "{fields:?}");
+    }
+
+    #[test]
+    fn crypto_provider_ids_must_be_coingecko_slugs() {
+        let mut config = Config::default();
+        config.crypto[0].id = "bitcoin&vs_currency=eur".to_owned();
+        let fields: Vec<String> = config
+            .validate()
+            .into_iter()
+            .map(|issue| issue.field)
+            .collect();
+        assert!(
+            fields.contains(&"crypto[bitcoin&vs_currency=eur].id".to_owned()),
+            "{fields:?}"
+        );
+
+        config.crypto[0].id = "bit-coin".to_owned();
+        assert!(config.validate().is_empty());
     }
 
     #[test]

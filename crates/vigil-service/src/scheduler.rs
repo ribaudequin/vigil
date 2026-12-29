@@ -4,6 +4,7 @@
 //! sleeps and no network. Blocking provider calls happen only in the worker loops.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -12,6 +13,7 @@ use vigil_core::{
     Asset, AssetKind, Bar, INTERVAL_1H, Market, Quote, normalize_key, resample_complete_15m_to_1h,
 };
 use vigil_persistence::Store;
+use vigil_providers::backoff::backoff_seconds;
 use vigil_providers::{FetchError, YahooRequest};
 
 use crate::provider::Provider;
@@ -31,6 +33,12 @@ pub(crate) struct LaneConfig {
     pub(crate) refresh_secs: i64,
     pub(crate) jitter_secs: i64,
     pub(crate) startup_jitter_secs: i64,
+    /// Current Unix time, read after a blocking provider call to pace the next request.
+    pub(crate) clock: fn() -> i64,
+}
+
+fn wall_clock() -> i64 {
+    Utc::now().timestamp()
 }
 
 impl LaneConfig {
@@ -39,15 +47,22 @@ impl LaneConfig {
             refresh_secs: refresh_secs.clamp(60, 600) as i64,
             jitter_secs: 5,
             startup_jitter_secs: 2,
+            clock: wall_clock,
         }
     }
 
     #[cfg(test)]
     pub(crate) fn test() -> Self {
+        Self::test_with_clock(|| 0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_with_clock(clock: fn() -> i64) -> Self {
         Self {
             refresh_secs: 60,
             jitter_secs: 0,
             startup_jitter_secs: 0,
+            clock,
         }
     }
 }
@@ -71,7 +86,12 @@ impl ProviderHealth {
     pub(crate) fn on_failure(&mut self, now: i64, err: &FetchError) {
         self.failures = self.failures.saturating_add(1);
         if err.is_rate_limited() {
-            let retry = err.retry_after_secs.unwrap_or(60).clamp(1, 3600) as i64;
+            // A 429 without `Retry-After` uses the shared schedule from `PLAN.md`: 60, 120,
+            // then 300 s. A header value always wins.
+            let retry = err
+                .retry_after_secs
+                .unwrap_or_else(|| backoff_seconds(self.failures))
+                .clamp(1, 3600) as i64;
             self.next_allowed = self.next_allowed.max(now.saturating_add(retry));
         }
         // Three consecutive failures open the circuit for 60 s; the next allowed call is
@@ -127,6 +147,32 @@ fn lock_health(health: &Mutex<ProviderHealth>) -> MutexGuard<'_, ProviderHealth>
     health.lock().unwrap_or_else(|err| err.into_inner())
 }
 
+/// Shared stop flag. The service sets it when it is dropped (for example on a configuration
+/// reload), so an old worker that is still finishing a provider request cannot write quotes,
+/// bars, seed markers or prune results to the shared store.
+fn is_cancelled(cancel: &AtomicBool) -> bool {
+    cancel.load(Ordering::SeqCst)
+}
+
+/// Lock the shared store for a write, unless the worker was cancelled.
+///
+/// The flag is checked before and after taking the lock: once the service is dropped, no
+/// later write can start. A write already inside the critical section finishes first, which
+/// is before the drop and therefore part of the old service's own work.
+fn store_lock<'a>(
+    store: &'a Arc<Mutex<Store>>,
+    cancel: &AtomicBool,
+) -> Option<MutexGuard<'a, Store>> {
+    if is_cancelled(cancel) {
+        return None;
+    }
+    let guard = lock_store(store);
+    if is_cancelled(cancel) {
+        return None;
+    }
+    Some(guard)
+}
+
 fn due_at(
     manual_since: Option<i64>,
     last_started_at: Option<i64>,
@@ -171,12 +217,11 @@ fn seed_done(store: &Store, key: &str) -> bool {
     store.get_meta(key).ok().flatten().is_some()
 }
 
-fn mark_seed(store: &Arc<Mutex<Store>>, key: &str, now: i64) -> bool {
-    let result = {
-        let mut guard = lock_store(store);
-        guard.set_meta(key, &now.to_string())
+fn mark_seed(store: &Arc<Mutex<Store>>, cancel: &AtomicBool, key: &str, now: i64) -> bool {
+    let Some(mut guard) = store_lock(store, cancel) else {
+        return false;
     };
-    if let Err(err) = result {
+    if let Err(err) = guard.set_meta(key, &now.to_string()) {
         log::warn!("writing seed marker {key} failed: {err}");
         false
     } else {
@@ -184,15 +229,14 @@ fn mark_seed(store: &Arc<Mutex<Store>>, key: &str, now: i64) -> bool {
     }
 }
 
-fn save_bars(store: &Arc<Mutex<Store>>, bars: &[Bar]) -> bool {
+fn save_bars(store: &Arc<Mutex<Store>>, cancel: &AtomicBool, bars: &[Bar]) -> bool {
     if bars.is_empty() {
         return true;
     }
-    let result = {
-        let mut guard = lock_store(store);
-        guard.save_bars(bars)
+    let Some(mut guard) = store_lock(store, cancel) else {
+        return false;
     };
-    if let Err(err) = result {
+    if let Err(err) = guard.save_bars(bars) {
         log::warn!("saving bars failed: {err}");
         false
     } else {
@@ -220,6 +264,7 @@ pub(crate) struct CryptoLane<P> {
     store: Arc<Mutex<Store>>,
     assets: Vec<Asset>,
     health: Arc<Mutex<ProviderHealth>>,
+    cancel: Arc<AtomicBool>,
     config: LaneConfig,
     rng: Jitter,
     next_at: i64,
@@ -236,6 +281,7 @@ impl<P: Provider> CryptoLane<P> {
         store: Arc<Mutex<Store>>,
         assets: Vec<Asset>,
         health: Arc<Mutex<ProviderHealth>>,
+        cancel: Arc<AtomicBool>,
         config: LaneConfig,
         seed: u64,
         events: Option<Sender<Event>>,
@@ -252,6 +298,7 @@ impl<P: Provider> CryptoLane<P> {
             store,
             assets,
             health,
+            cancel,
             config,
             rng,
             next_at: now.saturating_add(start),
@@ -268,8 +315,16 @@ impl<P: Provider> CryptoLane<P> {
         }
     }
 
+    /// Whether the service that owns this lane was dropped; a cancelled lane writes nothing.
+    pub(crate) fn cancelled(&self) -> bool {
+        is_cancelled(&self.cancel)
+    }
+
     /// Run due work and return the next Unix second when this lane should run again.
     pub(crate) fn tick(&mut self, now: i64) -> i64 {
+        if self.cancelled() {
+            return now.saturating_add(1);
+        }
         self.flush_forming(now);
         let due = due_at(
             self.manual_since,
@@ -297,12 +352,15 @@ impl<P: Provider> CryptoLane<P> {
                     );
                 }
                 if !outcome.quotes.is_empty() {
-                    let saved = {
-                        let mut store = lock_store(&self.store);
-                        store.save_quotes(&outcome.quotes, now)
+                    let saved = match store_lock(&self.store, &self.cancel) {
+                        Some(mut store) => store.save_quotes(&outcome.quotes, now),
+                        None => return,
                     };
                     if let Err(err) = saved {
                         log::warn!("saving crypto quotes failed: {err}");
+                    }
+                    if self.cancelled() {
+                        return;
                     }
                     self.record_quotes(now, &outcome.quotes);
                     emit(&self.events, Event::Quotes(outcome.quotes));
@@ -363,10 +421,12 @@ impl<P: Provider> CryptoLane<P> {
         if due.is_empty() {
             return;
         }
+        let Some(mut store) = store_lock(&self.store, &self.cancel) else {
+            return;
+        };
         let mut bars = Vec::new();
         let mut keys = Vec::new();
         let save_result = {
-            let mut store = lock_store(&self.store);
             for (asset, hour) in due {
                 if !seed_done(&store, &crypto_seed_key(&asset)) {
                     continue;
@@ -398,6 +458,7 @@ impl<P: Provider> CryptoLane<P> {
                 store.save_bars(&bars)
             }
         };
+        drop(store);
         let saved = match save_result {
             Ok(()) => true,
             Err(err) => {
@@ -405,12 +466,21 @@ impl<P: Provider> CryptoLane<P> {
                 false
             }
         };
-        for key in keys {
-            self.forming.remove(&key);
-            if saved {
+        // A failed write keeps the forming hour so the next tick retries it; only a saved
+        // bar clears the entry.
+        if saved {
+            for key in keys {
+                self.forming.remove(&key);
                 emit(&self.events, Event::BarsUpdated { asset: key });
             }
+        } else {
+            log::warn!("keeping {} forming crypto hours for a retry", keys.len());
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forming_len(&self) -> usize {
+        self.forming.len()
     }
 
     fn next_wake(&self, now: i64) -> i64 {
@@ -462,6 +532,7 @@ pub(crate) struct StockLane<P> {
     all_assets: Vec<Asset>,
     yahoo_health: Arc<Mutex<ProviderHealth>>,
     crypto_health: Arc<Mutex<ProviderHealth>>,
+    cancel: Arc<AtomicBool>,
     config: LaneConfig,
     rng: Jitter,
     next_at: i64,
@@ -470,7 +541,6 @@ pub(crate) struct StockLane<P> {
     queue: VecDeque<Asset>,
     cycle_started_at: Option<i64>,
     next_call_at: i64,
-    cached_quotes: BTreeSet<String>,
     backfills: VecDeque<Job>,
     seeds: VecDeque<Job>,
     active_backfill: Option<BackfillPending>,
@@ -486,6 +556,7 @@ impl<P: Provider> StockLane<P> {
         assets: Vec<Asset>,
         yahoo_health: Arc<Mutex<ProviderHealth>>,
         crypto_health: Arc<Mutex<ProviderHealth>>,
+        cancel: Arc<AtomicBool>,
         config: LaneConfig,
         seed: u64,
         events: Option<Sender<Event>>,
@@ -498,12 +569,8 @@ impl<P: Provider> StockLane<P> {
             .filter(|asset| asset.kind != AssetKind::Crypto)
             .cloned()
             .collect();
-        let (cached_quotes, seeds) = {
+        let seeds = {
             let store = lock_store(&store);
-            let cached = store
-                .load_quotes()
-                .map(|quotes| quotes.into_iter().map(|quote| quote.asset).collect())
-                .unwrap_or_default();
             let mut seeds = VecDeque::new();
             for asset in &assets {
                 if asset.kind == AssetKind::Crypto {
@@ -514,7 +581,7 @@ impl<P: Provider> StockLane<P> {
                     seeds.push_back(Job::StockSeed(asset.clone()));
                 }
             }
-            (cached, seeds)
+            seeds
         };
         Self {
             provider,
@@ -523,6 +590,7 @@ impl<P: Provider> StockLane<P> {
             all_assets: assets,
             yahoo_health,
             crypto_health,
+            cancel,
             config,
             rng,
             next_at: now.saturating_add(start),
@@ -531,7 +599,6 @@ impl<P: Provider> StockLane<P> {
             queue: VecDeque::new(),
             cycle_started_at: None,
             next_call_at: now,
-            cached_quotes,
             backfills: VecDeque::new(),
             seeds,
             active_backfill: None,
@@ -579,8 +646,16 @@ impl<P: Provider> StockLane<P> {
         true
     }
 
+    /// Whether the service that owns this lane was dropped; a cancelled lane writes nothing.
+    pub(crate) fn cancelled(&self) -> bool {
+        is_cancelled(&self.cancel)
+    }
+
     /// Run due work and return the next Unix second when this lane/job queue should run again.
     pub(crate) fn tick(&mut self, now: i64) -> i64 {
+        if self.cancelled() {
+            return now.saturating_add(1);
+        }
         self.maybe_prune(now);
         let yahoo_allows = lock_health(&self.yahoo_health).allows(now);
         let due = due_at(
@@ -604,14 +679,36 @@ impl<P: Provider> StockLane<P> {
         if now.saturating_sub(self.last_prune_at) < PRUNE_INTERVAL_SECS {
             return;
         }
-        let result = {
-            let mut store = lock_store(&self.store);
-            store.prune(now)
-        };
-        if let Err(err) = result {
+        if let Some(mut store) = store_lock(&self.store, &self.cancel)
+            && let Err(err) = store.prune(now)
+        {
             log::warn!("scheduled prune failed: {err}");
         }
         self.last_prune_at = now;
+    }
+
+    /// Asset keys that have a cached quote right now, read from the store.
+    ///
+    /// The set is never cached in memory: prune and watchlist changes delete rows, and a stale
+    /// key would keep a closed market from refreshing a symbol whose quote is gone.
+    fn cached_quote_keys(&self) -> BTreeSet<String> {
+        let Some(store) = store_lock(&self.store, &self.cancel) else {
+            return BTreeSet::new();
+        };
+        match store.load_quotes() {
+            Ok(quotes) => quotes.into_iter().map(|quote| quote.asset).collect(),
+            Err(err) => {
+                log::warn!("reading cached quotes failed: {err}");
+                BTreeSet::new()
+            }
+        }
+    }
+
+    /// 1 s gap measured from when the provider call returned, not from the tick start.
+    fn call_gap_after(&self, tick_now: i64) -> i64 {
+        (self.config.clock)()
+            .max(tick_now)
+            .saturating_add(STOCK_CALL_GAP_SECS)
     }
 
     fn schedule_next_cycle(&mut self, now: i64) {
@@ -625,10 +722,11 @@ impl<P: Provider> StockLane<P> {
         self.manual_since = None;
         self.last_started_at = Some(now);
         let now_dt = DateTime::<Utc>::from_timestamp(now, 0);
+        let cached = self.cached_quote_keys();
         for asset in &self.stock_assets {
             let open = Market::for_kind(asset.kind)
                 .is_some_and(|market| now_dt.is_some_and(|dt| market.is_open(dt)));
-            if open || !self.cached_quotes.contains(&asset.key) {
+            if open || !cached.contains(&asset.key) {
                 self.queue.push_back(asset.clone());
             }
         }
@@ -665,7 +763,7 @@ impl<P: Provider> StockLane<P> {
             return;
         };
         self.fetch_stock_quote(now, &asset);
-        self.next_call_at = now.saturating_add(STOCK_CALL_GAP_SECS);
+        self.next_call_at = self.call_gap_after(now);
         if !lock_health(&self.yahoo_health).allows(now) || self.queue.is_empty() {
             self.finish_cycle(now);
         }
@@ -676,14 +774,13 @@ impl<P: Provider> StockLane<P> {
             Ok(outcome) => {
                 lock_health(&self.yahoo_health).on_success();
                 if let Some(quote) = outcome.quote {
-                    let saved = {
-                        let mut store = lock_store(&self.store);
-                        store.save_quotes(std::slice::from_ref(&quote), now)
+                    let saved = match store_lock(&self.store, &self.cancel) {
+                        Some(mut store) => store.save_quotes(std::slice::from_ref(&quote), now),
+                        None => return,
                     };
                     if let Err(err) = saved {
                         log::warn!("saving stock quote for {} failed: {err}", asset.key);
                     }
-                    self.cached_quotes.insert(asset.key.clone());
                     emit(&self.events, Event::Quotes(vec![quote]));
                 }
             }
@@ -705,7 +802,7 @@ impl<P: Provider> StockLane<P> {
                 return;
             }
             self.run_backfill_hourly(now, active);
-            self.next_call_at = now.saturating_add(STOCK_CALL_GAP_SECS);
+            self.next_call_at = self.call_gap_after(now);
             return;
         }
         let Some(job) = self.pick_job(now) else {
@@ -717,7 +814,7 @@ impl<P: Provider> StockLane<P> {
             Job::StockBackfill(asset) => self.run_backfill_daily(now, &asset),
             Job::CryptoBackfill(asset) => self.run_crypto_backfill(now, &asset),
         }
-        self.next_call_at = now.saturating_add(STOCK_CALL_GAP_SECS);
+        self.next_call_at = self.call_gap_after(now);
     }
 
     fn pick_job(&mut self, now: i64) -> Option<Job> {
@@ -743,13 +840,12 @@ impl<P: Provider> StockLane<P> {
                 lock_health(&self.yahoo_health).on_success();
                 let mut ok = true;
                 if let Some(quote) = outcome.quote {
-                    let saved = {
-                        let mut store = lock_store(&self.store);
-                        store.save_quotes(std::slice::from_ref(&quote), now)
+                    let saved = match store_lock(&self.store, &self.cancel) {
+                        Some(mut store) => store.save_quotes(std::slice::from_ref(&quote), now),
+                        None => return,
                     };
                     match saved {
                         Ok(()) => {
-                            self.cached_quotes.insert(asset.key.clone());
                             emit(&self.events, Event::Quotes(vec![quote]));
                         }
                         Err(err) => {
@@ -763,10 +859,10 @@ impl<P: Provider> StockLane<P> {
                     let mut hourly = resample_complete_15m_to_1h(market, &bars);
                     bars.append(&mut hourly);
                 }
-                if !save_bars(&self.store, &bars) {
+                if !save_bars(&self.store, &self.cancel, &bars) {
                     ok = false;
                 }
-                if ok && mark_seed(&self.store, &stock_seed_key(&asset.key), now) {
+                if ok && mark_seed(&self.store, &self.cancel, &stock_seed_key(&asset.key), now) {
                     emit(
                         &self.events,
                         Event::BarsUpdated {
@@ -787,8 +883,8 @@ impl<P: Provider> StockLane<P> {
         match self.provider.crypto_history(asset, now) {
             Ok(bars) => {
                 lock_health(&self.crypto_health).on_success();
-                if save_bars(&self.store, &bars)
-                    && mark_seed(&self.store, &crypto_seed_key(&asset.key), now)
+                if save_bars(&self.store, &self.cancel, &bars)
+                    && mark_seed(&self.store, &self.cancel, &crypto_seed_key(&asset.key), now)
                 {
                     emit(
                         &self.events,
@@ -847,9 +943,9 @@ impl<P: Provider> StockLane<P> {
                 let result = if bars.is_empty() {
                     BackfillResult::Empty
                 } else {
-                    let saved = {
-                        let mut store = lock_store(&self.store);
-                        store.save_bars(&bars)
+                    let saved = match store_lock(&self.store, &self.cancel) {
+                        Some(mut store) => store.save_bars(&bars),
+                        None => return,
                     };
                     match saved {
                         Ok(()) => BackfillResult::Success(count),
@@ -888,9 +984,9 @@ impl<P: Provider> StockLane<P> {
                 let result = if bars.is_empty() {
                     BackfillResult::Empty
                 } else {
-                    let saved = save_bars(&self.store, &bars);
+                    let saved = save_bars(&self.store, &self.cancel, &bars);
                     if saved {
-                        mark_seed(&self.store, &crypto_seed_key(&asset.key), now);
+                        mark_seed(&self.store, &self.cancel, &crypto_seed_key(&asset.key), now);
                         BackfillResult::Success(count)
                     } else {
                         BackfillResult::Error("database write failed".to_owned())
@@ -1158,6 +1254,7 @@ mod tests {
             assets,
             yahoo.clone(),
             health(),
+            idle_cancel(),
             config,
             7,
             Some(tx),
@@ -1174,8 +1271,22 @@ mod tests {
         now: i64,
     ) -> (CryptoLane<&FakeProvider>, Receiver<Event>) {
         let (tx, rx) = mpsc::channel();
-        let lane = CryptoLane::new(fake, store, assets, health(), config, 9, Some(tx), now);
+        let lane = CryptoLane::new(
+            fake,
+            store,
+            assets,
+            health(),
+            idle_cancel(),
+            config,
+            9,
+            Some(tx),
+            now,
+        );
         (lane, rx)
+    }
+
+    fn idle_cancel() -> Arc<AtomicBool> {
+        Arc::new(AtomicBool::new(false))
     }
 
     fn backfill_results(rx: &Receiver<Event>) -> Vec<(String, BackfillResult)> {
@@ -1237,17 +1348,15 @@ mod tests {
         let aapl = stock("AAPL");
         let nvda = stock("NVDA");
         let store = store();
+        let now = utc(2026, 1, 3, 12, 0); // Saturday: US market closed.
         {
+            // Fresh saved_at so the startup prune keeps the cached quote.
             let mut guard = lock_store(&store);
             guard
-                .save_quotes(
-                    &[quote(&aapl, 100.0, 1_700_000_000, "yahoo", "USD")],
-                    1_700_000_000,
-                )
+                .save_quotes(&[quote(&aapl, 100.0, 1_700_000_000, "yahoo", "USD")], now)
                 .expect("cached quote");
         }
         let fake = FakeProvider::default();
-        let now = utc(2026, 1, 3, 12, 0); // Saturday: US market closed.
         fake.push_stock(Ok(vigil_providers::YahooOutcome {
             quote: Some(quote(&nvda, 120.0, now, "yahoo", "USD")),
             bars: Vec::new(),
@@ -1523,6 +1632,244 @@ mod tests {
         );
         drop(guard);
         assert_eq!(bars_updates(&rx), vec!["BTC".to_owned()]);
+    }
+
+    #[test]
+    fn failed_bar_save_keeps_the_forming_hour_for_a_retry() {
+        let dir = std::env::temp_dir().join(format!("vigil-forming-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("vigil.db");
+        {
+            let mut writable = Store::open(&path).expect("open");
+            writable
+                .set_meta(&crypto_seed_key("BTC"), "1")
+                .expect("seed marker");
+        }
+        // Read-only store: saving the hourly bar must fail.
+        let store = Arc::new(Mutex::new(Store::open_read_only(&path).expect("read only")));
+        let btc = crypto("BTC");
+        let now = utc(2026, 1, 5, 12, 5);
+        let fake = FakeProvider::default();
+        fake.push_quotes(Ok(vigil_providers::FetchOutcome {
+            quotes: vec![quote(&btc, 100.0, now, SOURCE_COINGECKO, "USD")],
+            missing: Vec::new(),
+        }));
+        fake.push_quotes(Ok(vigil_providers::FetchOutcome::default()));
+        let config = LaneConfig::test();
+        let mut lane = CryptoLane::new(
+            &fake,
+            store.clone(),
+            vec![btc],
+            health(),
+            idle_cancel(),
+            config,
+            9,
+            None,
+            now,
+        );
+        lane.tick(now);
+        assert_eq!(lane.forming_len(), 1);
+
+        // The hour is complete and the write fails; the entry must stay for the next tick.
+        lane.tick(now + 3_600);
+        assert_eq!(lane.forming_len(), 1);
+        assert_eq!(
+            lock_store(&store)
+                .load_bars("BTC", INTERVAL_1H)
+                .expect("bars")
+                .len(),
+            0
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Fake provider that cancels the lane while the request is in flight.
+    struct CancelDuringCall<'a> {
+        inner: &'a FakeProvider,
+        cancel: Arc<AtomicBool>,
+    }
+
+    impl Provider for CancelDuringCall<'_> {
+        fn crypto_quotes(
+            &self,
+            assets: &[Asset],
+        ) -> Result<vigil_providers::FetchOutcome, FetchError> {
+            self.inner.crypto_quotes(assets)
+        }
+
+        fn crypto_history(&self, asset: &Asset, now_ts: i64) -> Result<Vec<Bar>, FetchError> {
+            self.inner.crypto_history(asset, now_ts)
+        }
+
+        fn stock(
+            &self,
+            asset: &Asset,
+            request: YahooRequest,
+        ) -> Result<vigil_providers::YahooOutcome, FetchError> {
+            self.cancel.store(true, Ordering::SeqCst);
+            self.inner.stock(asset, request)
+        }
+    }
+
+    #[test]
+    fn cancelled_lane_writes_nothing_after_the_request_returns() {
+        let now = utc(2026, 1, 5, 15, 0);
+        let aapl = stock("AAPL");
+        let store = store();
+        let fake = FakeProvider::default();
+        fake.push_stock(Ok(vigil_providers::YahooOutcome {
+            quote: Some(quote(&aapl, 100.0, now, "yahoo", "USD")),
+            bars: vec![stock_bar("AAPL", INTERVAL_15M, now - 900, 100.0)],
+        }));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let provider = CancelDuringCall {
+            inner: &fake,
+            cancel: Arc::clone(&cancel),
+        };
+        let (tx, _rx) = mpsc::channel();
+        let mut lane = StockLane::new(
+            provider,
+            store.clone(),
+            vec![aapl],
+            health(),
+            health(),
+            Arc::clone(&cancel),
+            LaneConfig::test(),
+            7,
+            Some(tx),
+            now,
+        );
+        lane.tick(now);
+        let guard = lock_store(&store);
+        assert_eq!(fake.calls().len(), 1);
+        assert!(guard.load_quotes().expect("quotes").is_empty());
+        assert!(
+            guard
+                .load_bars("AAPL", INTERVAL_15M)
+                .expect("bars")
+                .is_empty()
+        );
+        assert_eq!(guard.get_meta(&stock_seed_key("AAPL")).expect("meta"), None);
+    }
+
+    thread_local! {
+        static CALL_CLOCK: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+    }
+
+    fn call_clock() -> i64 {
+        CALL_CLOCK.with(|clock| clock.get())
+    }
+
+    /// Fake provider that takes `ends_at` as the time its request returns.
+    struct SlowProvider<'a> {
+        inner: &'a FakeProvider,
+        ends_at: i64,
+    }
+
+    impl Provider for SlowProvider<'_> {
+        fn crypto_quotes(
+            &self,
+            assets: &[Asset],
+        ) -> Result<vigil_providers::FetchOutcome, FetchError> {
+            self.inner.crypto_quotes(assets)
+        }
+
+        fn crypto_history(&self, asset: &Asset, now_ts: i64) -> Result<Vec<Bar>, FetchError> {
+            self.inner.crypto_history(asset, now_ts)
+        }
+
+        fn stock(
+            &self,
+            asset: &Asset,
+            request: YahooRequest,
+        ) -> Result<vigil_providers::YahooOutcome, FetchError> {
+            CALL_CLOCK.with(|clock| clock.set(self.ends_at));
+            self.inner.stock(asset, request)
+        }
+    }
+
+    #[test]
+    fn slow_stock_call_keeps_the_one_second_gap_before_the_next_request() {
+        let now = utc(2026, 1, 3, 12, 0); // closed market: no quote cycle, only the backfill job
+        let (store, fake) = backfill_setup(now);
+        let aapl = stock("AAPL");
+        let daily = stock_bar("AAPL", INTERVAL_1D, 1_700_000_000, 100.0);
+        let hourly = stock_bar("AAPL", INTERVAL_1H, 1_700_003_600, 101.0);
+        fake.push_stock(Ok(vigil_providers::YahooOutcome {
+            quote: None,
+            bars: vec![daily],
+        }));
+        fake.push_stock(Ok(vigil_providers::YahooOutcome {
+            quote: None,
+            bars: vec![hourly],
+        }));
+        CALL_CLOCK.with(|clock| clock.set(now));
+        let provider = SlowProvider {
+            inner: &fake,
+            ends_at: now + 7,
+        };
+        let (tx, _rx) = mpsc::channel();
+        let mut lane = StockLane::new(
+            provider,
+            store.clone(),
+            vec![aapl],
+            health(),
+            health(),
+            idle_cancel(),
+            LaneConfig::test_with_clock(call_clock),
+            7,
+            Some(tx),
+            now,
+        );
+        lane.queue_backfill("AAPL");
+        lane.tick(now);
+        assert_eq!(fake.calls().len(), 1);
+
+        // The slow request returned at now+7, so the hourly call waits until now+8.
+        lane.tick(now + 2);
+        assert_eq!(fake.calls().len(), 1);
+        lane.tick(now + 8);
+        assert_eq!(fake.calls().len(), 2);
+        assert_eq!(
+            lock_store(&store)
+                .load_bars("AAPL", INTERVAL_1H)
+                .expect("hourly")
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn closed_market_refetches_a_symbol_whose_cached_quote_was_pruned() {
+        let now = utc(2026, 1, 3, 12, 0); // Saturday: the cycle only runs for uncached assets
+        let store = store();
+        let aapl = stock("AAPL");
+        {
+            let mut guard = lock_store(&store);
+            guard
+                .save_quotes(
+                    &[quote(&aapl, 100.0, now - 8 * 86_400, "yahoo", "USD")],
+                    now - 8 * 86_400,
+                )
+                .expect("old quote");
+            guard
+                .set_meta(&stock_seed_key("AAPL"), "1")
+                .expect("seed marker");
+        }
+        let fake = FakeProvider::default();
+        fake.push_stock(Ok(vigil_providers::YahooOutcome {
+            quote: Some(quote(&aapl, 101.0, now, "yahoo", "USD")),
+            bars: Vec::new(),
+        }));
+        let (mut lane, _rx, _) =
+            stock_lane(&fake, store.clone(), vec![aapl], LaneConfig::test(), now);
+        lane.tick(now);
+        assert_eq!(
+            fake.calls(),
+            vec![Call::Stock("AAPL".to_owned(), YahooRequest::Quote)]
+        );
+        assert_eq!(lock_store(&store).load_quotes().expect("quotes").len(), 1);
     }
 
     fn backfill_setup(now: i64) -> (Arc<Mutex<Store>>, FakeProvider) {

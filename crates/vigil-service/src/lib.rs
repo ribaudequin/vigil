@@ -4,9 +4,10 @@
 mod provider;
 mod scheduler;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread::{self};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::Utc;
@@ -78,11 +79,16 @@ enum StockCommand {
 }
 
 /// Handle to the background lanes and job queue. Dropping it shuts every worker down.
+///
+/// Worker threads are detached on purpose: they can be inside a blocking provider request
+/// (up to 15 s), so the UI thread never joins them. A worker finishes the call in flight,
+/// sees `Shutdown`, and then exits with its own store handle. The shared `cancel` flag stops
+/// the old lanes from writing to the store as soon as the service is dropped.
 pub struct Service {
     crypto_tx: Option<Sender<CryptoCommand>>,
     stock_tx: Option<Sender<StockCommand>>,
     rx: Receiver<Event>,
-    joins: Vec<JoinHandle<()>>,
+    cancel: Arc<AtomicBool>,
 }
 
 impl Service {
@@ -110,9 +116,11 @@ impl Service {
         let stock_assets = assets;
         let crypto_api_key = api_key.clone();
         let stock_crypto_health = Arc::clone(&crypto_health);
-        let mut joins = Vec::new();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let crypto_cancel = Arc::clone(&cancel);
+        let stock_cancel = Arc::clone(&cancel);
 
-        let crypto_join = thread::Builder::new()
+        thread::Builder::new()
             .name("vigil-crypto".to_owned())
             .spawn(move || {
                 let lane = CryptoLane::new(
@@ -120,6 +128,7 @@ impl Service {
                     crypto_store,
                     crypto_assets,
                     crypto_health,
+                    crypto_cancel,
                     config,
                     jitter_seed(1),
                     Some(crypto_events),
@@ -128,9 +137,8 @@ impl Service {
                 crypto_loop(lane, crypto_rx);
             })
             .ok();
-        joins.extend(crypto_join);
 
-        let stock_join = thread::Builder::new()
+        thread::Builder::new()
             .name("vigil-stocks".to_owned())
             .spawn(move || {
                 let lane = StockLane::new(
@@ -139,6 +147,7 @@ impl Service {
                     stock_assets,
                     yahoo_health,
                     stock_crypto_health,
+                    stock_cancel,
                     config,
                     jitter_seed(2),
                     Some(stock_events),
@@ -147,13 +156,12 @@ impl Service {
                 stock_loop(lane, stock_rx);
             })
             .ok();
-        joins.extend(stock_join);
 
         Self {
             crypto_tx: Some(crypto_tx),
             stock_tx: Some(stock_tx),
             rx: event_rx,
-            joins,
+            cancel,
         }
     }
 
@@ -162,7 +170,7 @@ impl Service {
     pub fn start_idle() -> Self {
         let (event_tx, event_rx) = mpsc::channel::<Event>();
         let (stock_tx, stock_rx) = mpsc::channel::<StockCommand>();
-        let join = thread::Builder::new()
+        thread::Builder::new()
             .name("vigil-refresh-idle".to_owned())
             .spawn(move || {
                 while let Ok(command) = stock_rx.recv() {
@@ -186,7 +194,7 @@ impl Service {
             crypto_tx: None,
             stock_tx: Some(stock_tx),
             rx: event_rx,
-            joins: join.into_iter().collect(),
+            cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -215,15 +223,17 @@ impl Service {
 
 impl Drop for Service {
     fn drop(&mut self) {
+        // Set the flag first: a lane that is finishing a provider call checks it before every
+        // store write, so an old worker cannot touch the shared store after the reload.
+        self.cancel.store(true, Ordering::SeqCst);
         if let Some(tx) = &self.crypto_tx {
             let _ = tx.send(CryptoCommand::Shutdown);
         }
         if let Some(tx) = &self.stock_tx {
             let _ = tx.send(StockCommand::Shutdown);
         }
-        for join in self.joins.drain(..) {
-            let _ = join.join();
-        }
+        // No join: the UI thread must not wait for a provider call in flight. Each worker
+        // exits on `Shutdown` right after its current request returns.
     }
 }
 
@@ -241,8 +251,14 @@ fn jitter_seed(salt: u64) -> u64 {
 
 fn crypto_loop<P: Provider>(mut lane: CryptoLane<P>, cmd_rx: Receiver<CryptoCommand>) {
     loop {
+        if lane.cancelled() {
+            return;
+        }
         let now = now_ts();
         let wake = lane.tick(now);
+        if lane.cancelled() {
+            return;
+        }
         let wait = wake.saturating_sub(now).max(1) as u64;
         match cmd_rx.recv_timeout(Duration::from_secs(wait)) {
             Ok(CryptoCommand::RefreshNow) => lane.request_refresh(now_ts()),
@@ -254,8 +270,14 @@ fn crypto_loop<P: Provider>(mut lane: CryptoLane<P>, cmd_rx: Receiver<CryptoComm
 
 fn stock_loop<P: Provider>(mut lane: StockLane<P>, cmd_rx: Receiver<StockCommand>) {
     loop {
+        if lane.cancelled() {
+            return;
+        }
         let now = now_ts();
         let wake = lane.tick(now);
+        if lane.cancelled() {
+            return;
+        }
         let wait = wake.saturating_sub(now).max(1) as u64;
         match cmd_rx.recv_timeout(Duration::from_secs(wait)) {
             Ok(StockCommand::RefreshNow) => lane.request_refresh(now_ts()),
