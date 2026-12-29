@@ -12,6 +12,10 @@ pub const SCHEMA_VERSION: i64 = 1;
 
 /// Bar retention: 400 days.
 pub const BAR_RETENTION_SECONDS: i64 = 400 * 86_400;
+/// Latest quote retention: 7 days.
+pub const QUOTE_RETENTION_SECONDS: i64 = 7 * 86_400;
+/// Snapshot and alert history retention: 30 days.
+pub const HISTORY_RETENTION_SECONDS: i64 = 30 * 86_400;
 
 const BUSY_TIMEOUT: Duration = Duration::from_millis(5000);
 
@@ -392,6 +396,54 @@ impl Store {
             tx.execute("DELETE FROM snapshots WHERE asset = ?1", params![asset])?;
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Read one metadata value from `meta`.
+    pub fn get_meta(&self, key: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Insert or replace one metadata value in `meta`.
+    pub fn set_meta(&mut self, key: &str, value: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Prune expired quotes, bars, snapshots and alert history, then checkpoint WAL.
+    ///
+    /// Alert state is kept. Runs at startup and every 24 hours in the service.
+    pub fn prune(&mut self, now_ts: i64) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM latest_quotes WHERE saved_at < ?1",
+            params![now_ts - QUOTE_RETENTION_SECONDS],
+        )?;
+        tx.execute(
+            "DELETE FROM bars WHERE ts < ?1",
+            params![now_ts - BAR_RETENTION_SECONDS],
+        )?;
+        tx.execute(
+            "DELETE FROM snapshots WHERE ts < ?1",
+            params![now_ts - HISTORY_RETENTION_SECONDS],
+        )?;
+        tx.execute(
+            "DELETE FROM alerts WHERE ts < ?1",
+            params![now_ts - HISTORY_RETENTION_SECONDS],
+        )?;
+        tx.commit()?;
+        self.checkpoint()?;
         Ok(())
     }
 
@@ -917,6 +969,76 @@ mod tests {
             )
             .expect("version");
         assert_eq!(version, "99");
+    }
+
+    #[test]
+    fn meta_roundtrip_and_full_prune_keep_alert_state() {
+        let mut store = Store::open_in_memory().expect("open");
+        assert_eq!(store.get_meta("stock_seed:AAPL").expect("get"), None);
+        store.set_meta("stock_seed:AAPL", "1").expect("set");
+        store.set_meta("stock_seed:AAPL", "2").expect("upsert");
+        assert_eq!(
+            store.get_meta("stock_seed:AAPL").expect("get"),
+            Some("2".to_owned())
+        );
+
+        let now = 1_700_000_000_i64;
+        let old = now - HISTORY_RETENTION_SECONDS - 1;
+        store
+            .save_quotes(&[quote("OLD")], now - QUOTE_RETENTION_SECONDS - 1)
+            .expect("old quote");
+        store.save_quotes(&[quote("ETH")], now).expect("new quote");
+        store
+            .save_bars(&[
+                stock_bar("EDP", INTERVAL_1H, now - BAR_RETENTION_SECONDS - 1, 1.0),
+                stock_bar("EDP", INTERVAL_1H, now - 3_600, 2.0),
+            ])
+            .expect("bars");
+        snapshot(&store.conn, "OLD_SNAPSHOT", old);
+        snapshot(&store.conn, "NEW_SNAPSHOT", now);
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO alerts (asset, kind, value, threshold_value, message, ts)
+                 VALUES ('EDP', 'price_above', 1.0, 1.0, 'old', 1),
+                        ('EDP', 'price_above', 2.0, 2.0, 'new', 2);
+                 INSERT INTO alert_state (asset, kind, active, last_fired_at)
+                 VALUES ('EDP', 'price_above', 1, 1);",
+            )
+            .expect("seed rows");
+        store
+            .conn
+            .execute(
+                "UPDATE alerts SET ts = ?1 WHERE message = 'old'",
+                params![old],
+            )
+            .expect("old alert");
+        store
+            .conn
+            .execute(
+                "UPDATE alerts SET ts = ?1 WHERE message = 'new'",
+                params![now],
+            )
+            .expect("new alert");
+
+        store.prune(now).expect("prune");
+        let quotes = store.load_quotes().expect("quotes");
+        assert_eq!(quotes.len(), 1);
+        assert_eq!(quotes[0].asset, "ETH");
+        let bars = store.load_bars("EDP", INTERVAL_1H).expect("bars");
+        assert_eq!(bars.len(), 1);
+        assert_eq!(bars[0].ts, now - 3_600);
+        let snapshot_assets: Vec<String> = store
+            .conn
+            .prepare("SELECT asset FROM snapshots ORDER BY asset")
+            .expect("prepare")
+            .query_map([], |row| row.get(0))
+            .expect("query")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("collect");
+        assert_eq!(snapshot_assets, vec!["NEW_SNAPSHOT".to_owned()]);
+        assert_eq!(count(&store.conn, "SELECT COUNT(*) FROM alerts"), 1);
+        assert_eq!(count(&store.conn, "SELECT COUNT(*) FROM alert_state"), 1);
     }
 
     #[test]

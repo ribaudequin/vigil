@@ -1,79 +1,210 @@
-//! Refresh service. One worker thread fetches quotes on a timer and reports through a channel.
+//! Refresh service: separate crypto and stock lanes, a low-priority job queue for seeds and
+//! explicit backfill, shared SQLite storage and an event channel for the UI.
+
+mod provider;
+mod scheduler;
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use chrono::Utc;
 use vigil_core::{Asset, Quote};
-use vigil_providers::backoff::Backoff;
-use vigil_providers::{CoinGeckoClient, FetchError};
+use vigil_persistence::Store;
 
-/// Event sent from the worker to the UI.
+use provider::{LiveProvider, Provider};
+use scheduler::{CryptoLane, LaneConfig, ProviderHealth, StockLane};
+
+/// Result of one explicit backfill request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BackfillResult {
+    /// Number of bars saved (daily + hourly for stocks).
+    Success(usize),
+    /// The provider returned no bars.
+    Empty,
+    /// Provider rate limit; the message is safe to show and log.
+    RateLimited(String),
+    /// Other provider or storage error; safe to show and log.
+    Error(String),
+}
+
+impl BackfillResult {
+    /// Clear English message used by logs and later localized in the UI.
+    pub fn message(&self) -> String {
+        match self {
+            Self::Success(count) => format!("Backfill complete: {count} bars saved"),
+            Self::Empty => "Backfill returned no bars".to_owned(),
+            Self::RateLimited(detail) => format!("Backfill rate limited: {detail}"),
+            Self::Error(detail) => format!("Backfill failed: {detail}"),
+        }
+    }
+}
+
+/// Event sent from the workers to the UI.
 #[derive(Clone, Debug)]
 pub enum Event {
     /// A refresh cycle started.
     RefreshStarted,
-    /// Quotes were fetched (live from CoinGecko).
+    /// Quotes were fetched and saved.
     Quotes(Vec<Quote>),
+    /// Bars were saved for one asset (seed or hourly close).
+    BarsUpdated {
+        /// Uppercase asset key.
+        asset: String,
+    },
+    /// One explicit backfill finished with a success or error result.
+    BackfillFinished {
+        /// Uppercase asset key.
+        asset: String,
+        /// Outcome of the request.
+        result: BackfillResult,
+    },
     /// A refresh cycle failed. The message is safe to show and log.
     RefreshFailed(String),
     /// A refresh cycle ended (success or failure).
     RefreshFinished,
 }
 
-enum Command {
+enum CryptoCommand {
     RefreshNow,
     Shutdown,
 }
 
-/// Handle to the refresh worker. Dropping it shuts the worker down.
+enum StockCommand {
+    RefreshNow,
+    Backfill(String),
+    Shutdown,
+}
+
+/// Handle to the background lanes and job queue. Dropping it shuts every worker down.
 pub struct Service {
-    tx: Sender<Command>,
+    crypto_tx: Option<Sender<CryptoCommand>>,
+    stock_tx: Option<Sender<StockCommand>>,
     rx: Receiver<Event>,
-    join: Option<JoinHandle<()>>,
+    joins: Vec<JoinHandle<()>>,
 }
 
 impl Service {
-    /// Start the worker. It refreshes immediately, then every `refresh_secs` seconds.
-    pub fn start(assets: Vec<Asset>, refresh_secs: u64, api_key: Option<String>) -> Self {
-        let (cmd_tx, cmd_rx) = mpsc::channel::<Command>();
+    /// Start the crypto lane and the stock lane/job queue.
+    ///
+    /// Both share `store`; the service saves quotes, bars, seed markers and runs prune.
+    pub fn start(
+        assets: Vec<Asset>,
+        refresh_secs: u64,
+        api_key: Option<String>,
+        store: Arc<Mutex<Store>>,
+    ) -> Self {
         let (event_tx, event_rx) = mpsc::channel::<Event>();
-        let refresh = Duration::from_secs(refresh_secs.clamp(60, 600));
-        let join = thread::Builder::new()
-            .name("vigil-refresh".to_owned())
-            .spawn(move || worker(assets, refresh, api_key, cmd_rx, event_tx))
+        let (crypto_tx, crypto_rx) = mpsc::channel::<CryptoCommand>();
+        let (stock_tx, stock_rx) = mpsc::channel::<StockCommand>();
+        let now = now_ts();
+        let config = LaneConfig::production(refresh_secs);
+        let yahoo_health = Arc::new(Mutex::new(ProviderHealth::default()));
+        let crypto_health = Arc::new(Mutex::new(ProviderHealth::default()));
+        let crypto_store = Arc::clone(&store);
+        let stock_store = Arc::clone(&store);
+        let crypto_events = event_tx.clone();
+        let stock_events = event_tx;
+        let crypto_assets = assets.clone();
+        let stock_assets = assets;
+        let crypto_api_key = api_key.clone();
+        let stock_crypto_health = Arc::clone(&crypto_health);
+        let mut joins = Vec::new();
+
+        let crypto_join = thread::Builder::new()
+            .name("vigil-crypto".to_owned())
+            .spawn(move || {
+                let lane = CryptoLane::new(
+                    LiveProvider::new(crypto_api_key),
+                    crypto_store,
+                    crypto_assets,
+                    crypto_health,
+                    config,
+                    jitter_seed(1),
+                    Some(crypto_events),
+                    now,
+                );
+                crypto_loop(lane, crypto_rx);
+            })
             .ok();
+        joins.extend(crypto_join);
+
+        let stock_join = thread::Builder::new()
+            .name("vigil-stocks".to_owned())
+            .spawn(move || {
+                let lane = StockLane::new(
+                    LiveProvider::new(api_key),
+                    stock_store,
+                    stock_assets,
+                    yahoo_health,
+                    stock_crypto_health,
+                    config,
+                    jitter_seed(2),
+                    Some(stock_events),
+                    now,
+                );
+                stock_loop(lane, stock_rx);
+            })
+            .ok();
+        joins.extend(stock_join);
+
         Self {
-            tx: cmd_tx,
+            crypto_tx: Some(crypto_tx),
+            stock_tx: Some(stock_tx),
             rx: event_rx,
-            join,
+            joins,
         }
     }
 
     /// Start a worker with a fake provider-free configuration (used by smoke tests).
     /// The worker exits when the service is dropped.
     pub fn start_idle() -> Self {
-        let (cmd_tx, cmd_rx) = mpsc::channel::<Command>();
         let (event_tx, event_rx) = mpsc::channel::<Event>();
+        let (stock_tx, stock_rx) = mpsc::channel::<StockCommand>();
         let join = thread::Builder::new()
             .name("vigil-refresh-idle".to_owned())
             .spawn(move || {
-                while let Ok(Command::RefreshNow) = cmd_rx.recv() {
-                    let _ = event_tx.send(Event::RefreshStarted);
-                    let _ = event_tx.send(Event::RefreshFinished);
+                while let Ok(command) = stock_rx.recv() {
+                    match command {
+                        StockCommand::RefreshNow => {
+                            let _ = event_tx.send(Event::RefreshStarted);
+                            let _ = event_tx.send(Event::RefreshFinished);
+                        }
+                        StockCommand::Backfill(asset) => {
+                            let _ = event_tx.send(Event::BackfillFinished {
+                                asset,
+                                result: BackfillResult::Empty,
+                            });
+                        }
+                        StockCommand::Shutdown => return,
+                    }
                 }
             })
             .ok();
         Self {
-            tx: cmd_tx,
+            crypto_tx: None,
+            stock_tx: Some(stock_tx),
             rx: event_rx,
-            join,
+            joins: join.into_iter().collect(),
         }
     }
 
-    /// Ask the worker to refresh immediately.
+    /// Ask both lanes to refresh as soon as their interval allows (one pending request per lane).
     pub fn refresh_now(&self) {
-        let _ = self.tx.send(Command::RefreshNow);
+        if let Some(tx) = &self.crypto_tx {
+            let _ = tx.send(CryptoCommand::RefreshNow);
+        }
+        if let Some(tx) = &self.stock_tx {
+            let _ = tx.send(StockCommand::RefreshNow);
+        }
+    }
+
+    /// Queue one explicit backfill for a watchlist asset.
+    pub fn backfill(&self, asset_key: &str) {
+        if let Some(tx) = &self.stock_tx {
+            let _ = tx.send(StockCommand::Backfill(asset_key.to_owned()));
+        }
     }
 
     /// Receive pending events without blocking.
@@ -84,119 +215,65 @@ impl Service {
 
 impl Drop for Service {
     fn drop(&mut self) {
-        let _ = self.tx.send(Command::Shutdown);
-        if let Some(join) = self.join.take() {
+        if let Some(tx) = &self.crypto_tx {
+            let _ = tx.send(CryptoCommand::Shutdown);
+        }
+        if let Some(tx) = &self.stock_tx {
+            let _ = tx.send(StockCommand::Shutdown);
+        }
+        for join in self.joins.drain(..) {
             let _ = join.join();
         }
     }
 }
 
-fn worker(
-    assets: Vec<Asset>,
-    refresh: Duration,
-    api_key: Option<String>,
-    cmd_rx: Receiver<Command>,
-    event_tx: Sender<Event>,
-) {
-    let client = CoinGeckoClient::new(api_key);
-    let has_crypto = assets
-        .iter()
-        .any(|a| a.kind == vigil_core::AssetKind::Crypto);
-    let mut backoff = Backoff::default();
-    let mut next_at = Instant::now();
+fn now_ts() -> i64 {
+    Utc::now().timestamp()
+}
 
+fn jitter_seed(salt: u64) -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    nanos ^ (u64::from(std::process::id()) << 32) ^ salt
+}
+
+fn crypto_loop<P: Provider>(mut lane: CryptoLane<P>, cmd_rx: Receiver<CryptoCommand>) {
     loop {
-        // Wait until the next scheduled refresh, serving manual commands meanwhile.
-        loop {
-            let now = Instant::now();
-            let wait_until = if backoff.allows(now) {
-                next_at
-            } else {
-                now + backoff.remaining(now)
-            };
-            if now >= wait_until {
-                break;
-            }
-            let timeout = wait_until.saturating_duration_since(now);
-            match cmd_rx.recv_timeout(timeout) {
-                Ok(Command::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
-                Ok(Command::RefreshNow) => {
-                    // Manual refresh runs as soon as the backoff permits.
-                    next_at = Instant::now();
-                    if !backoff.allows(Instant::now()) {
-                        let _ = event_tx.send(Event::RefreshFailed(
-                            "Rate limited; waiting before the next refresh".to_owned(),
-                        ));
-                        let _ = event_tx.send(Event::RefreshFinished);
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-            }
-        }
-
-        let now = Instant::now();
-        if !backoff.allows(now) {
-            continue;
-        }
-        let _ = event_tx.send(Event::RefreshStarted);
-        if has_crypto {
-            match client.fetch(&assets) {
-                Ok(outcome) => {
-                    backoff.on_success();
-                    if !outcome.missing.is_empty() {
-                        log::warn!(
-                            "CoinGecko response missing configured assets: {}",
-                            outcome.missing.join(", ")
-                        );
-                    }
-                    if !outcome.quotes.is_empty() {
-                        let _ = event_tx.send(Event::Quotes(outcome.quotes));
-                    }
-                }
-                Err(err) => {
-                    let wait = record_failure(&mut backoff, now, &err);
-                    log::warn!(
-                        "CoinGecko refresh failed: {}; next attempt in {} s",
-                        err.message,
-                        wait.as_secs()
-                    );
-                    let _ = event_tx.send(Event::RefreshFailed(err.message));
-                }
-            }
-        } else {
-            backoff.on_success();
-        }
-        let _ = event_tx.send(Event::RefreshFinished);
-        next_at = Instant::now() + refresh;
-        // Honour the backoff pushed by a failure.
-        let now = Instant::now();
-        if !backoff.allows(now) {
-            next_at = now + backoff.remaining(now);
-        }
-
-        // Handle any commands queued while fetching.
-        while let Ok(cmd) = cmd_rx.try_recv() {
-            match cmd {
-                Command::Shutdown => return,
-                Command::RefreshNow => next_at = Instant::now(),
-            }
+        let now = now_ts();
+        let wake = lane.tick(now);
+        let wait = wake.saturating_sub(now).max(1) as u64;
+        match cmd_rx.recv_timeout(Duration::from_secs(wait)) {
+            Ok(CryptoCommand::RefreshNow) => lane.request_refresh(now_ts()),
+            Ok(CryptoCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {}
         }
     }
 }
 
-fn record_failure(backoff: &mut Backoff, now: Instant, err: &FetchError) -> Duration {
-    let retry_after = if err.is_rate_limited() {
-        err.retry_after_secs
-    } else {
-        None
-    };
-    backoff.on_failure(now, retry_after)
+fn stock_loop<P: Provider>(mut lane: StockLane<P>, cmd_rx: Receiver<StockCommand>) {
+    loop {
+        let now = now_ts();
+        let wake = lane.tick(now);
+        let wait = wake.saturating_sub(now).max(1) as u64;
+        match cmd_rx.recv_timeout(Duration::from_secs(wait)) {
+            Ok(StockCommand::RefreshNow) => lane.request_refresh(now_ts()),
+            Ok(StockCommand::Backfill(key)) => {
+                if !lane.queue_backfill(&key) {
+                    log::warn!("backfill ignored for unknown or duplicate asset: {key}");
+                }
+            }
+            Ok(StockCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vigil_core::AssetKind;
+    use std::thread;
 
     #[test]
     fn idle_service_answers_refresh_and_shuts_down() {
@@ -215,51 +292,22 @@ mod tests {
     }
 
     #[test]
-    fn failure_recording_uses_retry_after_only_for_429() {
-        let now = Instant::now();
-        let mut backoff = Backoff::default();
-        let err = FetchError {
-            status: Some(429),
-            retry_after_secs: Some(200),
-            message: "limited".into(),
-        };
-        assert_eq!(
-            record_failure(&mut backoff, now, &err),
-            Duration::from_secs(200)
-        );
-
-        let mut backoff = Backoff::default();
-        let err = FetchError {
-            status: Some(500),
-            retry_after_secs: Some(200),
-            message: "boom".into(),
-        };
-        assert_eq!(
-            record_failure(&mut backoff, now, &err),
-            Duration::from_secs(60)
-        );
-    }
-
-    #[test]
-    fn stock_only_assets_do_not_hit_network() {
-        let assets = vec![Asset {
-            key: "AMD".into(),
-            symbol: "AMD".into(),
-            name: "AMD".into(),
-            kind: AssetKind::UsStock,
-            provider_id: "AMD".into(),
-        }];
-        let service = Service::start(assets, 60, None);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let mut finished = false;
-        while Instant::now() < deadline {
-            if let Some(Event::RefreshFinished) = service.try_recv() {
-                finished = true;
+    fn idle_service_routes_backfill_result() {
+        let service = Service::start_idle();
+        service.backfill("AAPL");
+        let mut result = None;
+        for _ in 0..100 {
+            if let Some(Event::BackfillFinished {
+                asset,
+                result: outcome,
+            }) = service.try_recv()
+            {
+                result = Some((asset, outcome));
                 break;
             }
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(Duration::from_millis(5));
         }
-        assert!(finished);
+        assert_eq!(result, Some(("AAPL".to_owned(), BackfillResult::Empty)));
         drop(service);
     }
 }

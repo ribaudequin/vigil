@@ -1,6 +1,7 @@
 //! Application runtime: configuration, SQLite cache, refresh worker, UI loop and smoke test.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use craft::egui;
@@ -13,8 +14,6 @@ use vigil_service::{Event, Service};
 use vigil_ui::{UiAction, UiState, ViewModel, show};
 
 use crate::icon;
-
-const QUOTE_RETENTION_SECONDS: i64 = 7 * 86_400;
 
 fn now_ts() -> i64 {
     chrono::Utc::now().timestamp()
@@ -100,16 +99,7 @@ fn open_store(paths: &Paths) -> (Store, Option<String>) {
         return memory_store(None);
     };
     match Store::open(db_file) {
-        Ok(mut store) => {
-            let now = now_ts();
-            if let Err(err) = store.prune_latest_quotes(now, QUOTE_RETENTION_SECONDS) {
-                log::warn!("prune latest_quotes failed: {err}");
-            }
-            if let Err(err) = store.checkpoint() {
-                log::warn!("WAL checkpoint failed: {err}");
-            }
-            (store, None)
-        }
+        Ok(store) => (store, None),
         Err(err) => {
             log::error!("SQLite open failed for {}: {err}", db_file.display());
             memory_store(Some(format!("{}: {err}", db_file.display())))
@@ -230,7 +220,7 @@ pub struct VigilApp {
     config: Config,
     validation_issues: Vec<ValidationIssue>,
     config_warning: Option<String>,
-    store: Store,
+    store: Arc<Mutex<Store>>,
     store_warning: Option<String>,
     quotes: Vec<Quote>,
     status: DataStatus,
@@ -270,7 +260,7 @@ impl VigilApp {
             config,
             validation_issues,
             config_warning,
-            store,
+            store: Arc::new(Mutex::new(store)),
             store_warning,
             quotes,
             status,
@@ -293,7 +283,8 @@ impl VigilApp {
         let api_key = std::env::var("COINGECKO_API_KEY")
             .ok()
             .filter(|k| !k.trim().is_empty());
-        self.service = Some(Service::start(assets, refresh, api_key));
+        let store = Arc::clone(&self.store);
+        self.service = Some(Service::start(assets, refresh, api_key, store));
     }
 
     fn process_events(&mut self) {
@@ -312,21 +303,22 @@ impl VigilApp {
                     self.status = DataStatus::Refreshing;
                 }
                 Event::Quotes(quotes) => {
-                    let now = now_ts();
                     let last = quotes
                         .iter()
                         .map(|q| q.quote_ts)
                         .filter(|ts| *ts > 0)
                         .max()
-                        .unwrap_or(now);
-                    if let Err(err) = self.store.save_quotes(&quotes, now) {
-                        log::warn!("saving latest quotes failed: {err}");
-                        self.store_warning = Some(format!("latest_quotes write failed: {err}"));
-                    }
+                        .unwrap_or_else(now_ts);
                     merge_quotes(&mut self.quotes, quotes);
                     self.status = DataStatus::Live;
                     self.last_error = None;
                     self.last_success_ts = Some(last);
+                }
+                Event::BarsUpdated { asset } => {
+                    log::info!("bars updated for {asset}");
+                }
+                Event::BackfillFinished { asset, result } => {
+                    log::info!("backfill for {asset}: {}", result.message());
                 }
                 Event::RefreshFailed(message) => {
                     log::warn!("refresh failed: {message}");

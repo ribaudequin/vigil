@@ -6908,8 +6908,10 @@ dependencies = [
 name = "vigil-service"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "log",
  "vigil-core",
+ "vigil-persistence",
  "vigil-providers",
 ]
 

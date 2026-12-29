@@ -1,6 +1,7 @@
 //! Vigil domain types and pure helpers. No network, files, clock or threads.
 
 pub mod analysis;
+pub mod bars;
 pub mod config;
 pub mod market;
 pub mod risk;
@@ -11,6 +12,7 @@ pub use analysis::{
     AtrResult, Bollinger, Candle, CompositeSignal, FactorKey, FactorState, IndicatorSet,
     MacdResult, SignalFactor, SignalLabel,
 };
+pub use bars::resample_complete_15m_to_1h;
 pub use config::{Config, ValidationIssue};
 pub use market::{Market, MarketState};
 pub use risk::RiskContext;

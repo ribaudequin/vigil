@@ -1,9 +1,10 @@
 //! CoinGecko keyless crypto lane: one batched `/api/v3/coins/markets` call per cycle.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use serde::Deserialize;
-use vigil_core::{Asset, AssetKind, Quote};
+use vigil_core::{Asset, AssetKind, Bar, INTERVAL_1H, Quote};
 
 use crate::FetchError;
 
@@ -59,8 +60,29 @@ impl CoinGeckoClient {
         if !assets.iter().any(|a| a.kind == AssetKind::Crypto) {
             return Ok(FetchOutcome::default());
         }
-        let url = self.markets_url(assets);
-        let mut request = self.agent.get(&url).set("Accept", "application/json");
+        let body = self.get(&self.markets_url(assets))?;
+        parse_markets(&body, assets)
+    }
+
+    /// Build the 7-day hourly history URL for one crypto asset.
+    pub fn market_chart_url(&self, asset: &Asset) -> String {
+        format!(
+            "{}/coins/{}/market_chart?vs_currency=usd&days=7",
+            self.base_url, asset.provider_id
+        )
+    }
+
+    /// Fetch 7 days of hourly close-only bars for one crypto asset.
+    pub fn fetch_market_chart(&self, asset: &Asset, now_ts: i64) -> Result<Vec<Bar>, FetchError> {
+        if asset.kind != AssetKind::Crypto {
+            return Ok(Vec::new());
+        }
+        let body = self.get(&self.market_chart_url(asset))?;
+        parse_market_chart(&body, asset, now_ts)
+    }
+
+    fn get(&self, url: &str) -> Result<String, FetchError> {
+        let mut request = self.agent.get(url).set("Accept", "application/json");
         if let Some(key) = &self.api_key {
             request = request.set("x-cg-demo-api-key", key);
         }
@@ -89,12 +111,11 @@ impl CoinGeckoClient {
                 });
             }
         };
-        let body = response.into_string().map_err(|err| FetchError {
+        response.into_string().map_err(|err| FetchError {
             status: None,
             retry_after_secs: None,
             message: format!("CoinGecko response read failed: {err}"),
-        })?;
-        parse_markets(&body, assets)
+        })
     }
 }
 
@@ -169,6 +190,59 @@ pub fn parse_markets(body: &str, assets: &[Asset]) -> Result<FetchOutcome, Fetch
         }
     }
     Ok(out)
+}
+
+#[derive(Debug, Deserialize)]
+struct MarketChart {
+    #[serde(default)]
+    prices: Vec<(f64, f64)>,
+}
+
+/// Parse a `/coins/{id}/market_chart` answer into completed UTC-hour close-only bars.
+///
+/// Multiple points inside one hour use the latest point as the close. The forming UTC
+/// hour (`hour + 3600 > now_ts`) is not written. Non-finite points are ignored.
+pub fn parse_market_chart(body: &str, asset: &Asset, now_ts: i64) -> Result<Vec<Bar>, FetchError> {
+    let chart: MarketChart = serde_json::from_str(body).map_err(|err| FetchError {
+        status: None,
+        retry_after_secs: None,
+        message: format!("CoinGecko JSON decode failed: {err}"),
+    })?;
+    let mut by_hour: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
+    for (ms, price) in chart.prices {
+        if !ms.is_finite() || !price.is_finite() || price <= 0.0 {
+            continue;
+        }
+        let seconds = (ms / 1000.0).floor() as i64;
+        let hour = seconds.div_euclid(INTERVAL_1H) * INTERVAL_1H;
+        if hour + INTERVAL_1H > now_ts {
+            continue;
+        }
+        by_hour
+            .entry(hour)
+            .and_modify(|entry| {
+                if ms >= entry.0 {
+                    *entry = (ms, price);
+                }
+            })
+            .or_insert((ms, price));
+    }
+    Ok(by_hour
+        .into_iter()
+        .map(|(hour, (_, close))| Bar {
+            asset: asset.key.clone(),
+            interval_seconds: INTERVAL_1H,
+            ts: hour,
+            open: None,
+            high: None,
+            low: None,
+            close,
+            adj_close: close,
+            volume: None,
+            currency: "USD".to_owned(),
+            source: "coingecko".to_owned(),
+        })
+        .collect())
 }
 
 fn parse_timestamp(text: &str) -> Option<i64> {
@@ -255,6 +329,61 @@ mod tests {
         assert_eq!(btc.delay_minutes, Some(0));
         assert_eq!(btc.quote_ts, 1_798_452_930);
         assert_eq!(btc.sparkline, vec![91000.0, 92500.5, 95123.45]);
+    }
+
+    #[test]
+    fn market_chart_url_and_parser_use_completed_utc_hours() {
+        let client = CoinGeckoClient::new(None);
+        let btc = &crypto_assets()[0];
+        assert_eq!(
+            client.market_chart_url(btc),
+            "https://api.coingecko.com/api/v3/coins/bitcoin/market_chart?vs_currency=usd&days=7"
+        );
+        let fixture = r#"{
+            "prices": [
+                [1700000400000, 100.0],
+                [1700001000000, 102.0],
+                [1700003400000, 101.0],
+                [1700006400000, 105.0],
+                [1700010000000, 106.0]
+            ]
+        }"#;
+        // now=1700007000 is 12:10 UTC: 10:00 and 11:00 are complete, 12:00 is forming.
+        let bars = parse_market_chart(fixture, btc, 1_700_007_000).expect("parse");
+        assert_eq!(bars.len(), 2);
+        assert_eq!(bars[0].ts, 1_699_999_200);
+        assert_eq!(bars[0].interval_seconds, INTERVAL_1H);
+        assert_eq!(bars[0].asset, "BTC");
+        assert_eq!(bars[0].close, 102.0);
+        assert_eq!(bars[0].adj_close, 102.0);
+        assert_eq!(bars[0].open, None);
+        assert_eq!(bars[0].high, None);
+        assert_eq!(bars[0].low, None);
+        assert_eq!(bars[0].volume, None);
+        assert_eq!(bars[0].currency, "USD");
+        assert_eq!(bars[0].source, "coingecko");
+        assert_eq!(bars[1].ts, 1_699_999_200 + INTERVAL_1H);
+        assert_eq!(bars[1].close, 101.0);
+    }
+
+    #[test]
+    fn market_chart_ignores_forming_and_non_finite_points() {
+        let btc = &crypto_assets()[0];
+        let fixture = r#"{"prices": [[1700003400000, 105.0]]}"#;
+        // 11:10 UTC: the 11:00 hour ends at 12:00, so it is still forming.
+        assert!(
+            parse_market_chart(fixture, btc, 1_700_003_400)
+                .expect("parse")
+                .is_empty()
+        );
+        let bad = r#"{"prices": [[1700000400000, 0.0]]}"#;
+        assert!(
+            parse_market_chart(bad, btc, 1_700_007_000)
+                .expect("parse")
+                .is_empty()
+        );
+        let err = parse_market_chart("{not json", btc, 1_700_007_000).expect_err("fail");
+        assert!(err.message.contains("JSON decode failed"));
     }
 
     #[test]
