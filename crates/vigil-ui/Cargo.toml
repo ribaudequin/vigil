@@ -1,0 +1,20 @@
+[package]
+name = "vigil-ui"
+description = "Vigil egui interface built on craft-theme tokens and craft-i18n catalogs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+vigil-core = { workspace = true }
+craft = { workspace = true, features = ["ui"] }
+
+[build-dependencies]
+craft-i18n-build = { workspace = true }

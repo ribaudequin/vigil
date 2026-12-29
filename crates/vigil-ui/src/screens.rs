@@ -1,0 +1,1426 @@
+//! Vigil screens: Dashboard, Detail, Alerts, Settings and About, plus the persistent shell.
+
+use std::path::Path;
+
+use craft::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke,
+    StrokeKind, Ui, Vec2,
+};
+use vigil_core::config::{AlertKind, Alerts, Config, ValidationIssue};
+use vigil_core::{Asset, AssetKind, DataStatus, Quote};
+
+use crate::format;
+use crate::i18n::{Lang, resolve_language_setting, tr};
+use crate::theme::{Palette, card_frame};
+
+/// Top-level screens reachable from the sidebar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    /// Market overview.
+    Dashboard,
+    /// One asset.
+    Detail,
+    /// Alert settings and history placeholder.
+    Alerts,
+    /// Paths, language and configuration reload.
+    Settings,
+    /// Version and credits.
+    About,
+}
+
+impl Screen {
+    /// All screens in navigation order.
+    pub const ALL: [Screen; 5] = [
+        Screen::Dashboard,
+        Screen::Detail,
+        Screen::Alerts,
+        Screen::Settings,
+        Screen::About,
+    ];
+
+    /// Stable name used in `ui.ron`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dashboard => "dashboard",
+            Self::Detail => "detail",
+            Self::Alerts => "alerts",
+            Self::Settings => "settings",
+            Self::About => "about",
+        }
+    }
+
+    /// Parse a name from `ui.ron`; unknown names fall back to the Dashboard.
+    pub fn parse_name(name: &str) -> Self {
+        match name {
+            "detail" => Self::Detail,
+            "alerts" => Self::Alerts,
+            "settings" => Self::Settings,
+            "about" => Self::About,
+            _ => Self::Dashboard,
+        }
+    }
+
+    /// English catalog source for the navigation label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Dashboard => "Dashboard",
+            Self::Detail => "Detail",
+            Self::Alerts => "Alerts",
+            Self::Settings => "Settings",
+            Self::About => "About",
+        }
+    }
+}
+
+/// Dashboard layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// Cards grouped by market section.
+    Cards,
+    /// One dense table.
+    Table,
+}
+
+impl Layout {
+    /// Stable name used in `ui.ron`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cards => "cards",
+            Self::Table => "table",
+        }
+    }
+
+    /// Toggle between Cards and Table.
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Cards => Self::Table,
+            Self::Table => Self::Cards,
+        }
+    }
+}
+
+/// UI state that persists to `ui.ron`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiState {
+    /// Current screen.
+    pub screen: Screen,
+    /// Dashboard layout.
+    pub layout: Layout,
+    /// Asset key opened on the Detail screen.
+    pub selected_asset: Option<String>,
+    /// Effective language for this frame.
+    pub lang: Lang,
+    /// Configured language setting: `auto`, `en` or `pt-pt`.
+    pub language_setting: String,
+}
+
+impl UiState {
+    /// Build from persisted `ui.ron` fields and the configured language setting.
+    pub fn from_parts(
+        screen: &str,
+        layout: &str,
+        saved_language: &str,
+        configured_language: &str,
+    ) -> Self {
+        let language_setting = if configured_language == "auto"
+            || configured_language == "en"
+            || configured_language == "pt-pt"
+        {
+            configured_language.to_owned()
+        } else if matches!(saved_language, "auto" | "en" | "pt-pt") {
+            saved_language.to_owned()
+        } else {
+            "auto".to_owned()
+        };
+        let layout = if layout == "table" {
+            Layout::Table
+        } else {
+            Layout::Cards
+        };
+        Self {
+            screen: Screen::parse_name(screen),
+            layout,
+            selected_asset: None,
+            lang: resolve_language_setting(&language_setting),
+            language_setting,
+        }
+    }
+}
+
+/// User intent returned by one rendered frame.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum UiAction {
+    /// No action.
+    #[default]
+    None,
+    /// Refresh quotes now.
+    Refresh,
+    /// Re-read `config.toml` and validate it.
+    ReloadConfig,
+    /// Persist a new `general.language` value (`auto`, `en`, `pt-pt`).
+    SetLanguage(String),
+}
+
+/// Read-only data passed into the renderer.
+pub struct ViewModel<'a> {
+    /// Data freshness.
+    pub status: DataStatus,
+    /// Quotes loaded from cache and live refreshes.
+    pub quotes: &'a [Quote],
+    /// Watchlist in section order.
+    pub watchlist: &'a [Asset],
+    /// Effective configuration.
+    pub config: &'a Config,
+    /// Resolved `config.toml` path, if persistence is enabled.
+    pub config_path: Option<&'a Path>,
+    /// Resolved data folder, if enabled.
+    pub data_path: Option<&'a Path>,
+    /// Resolved log folder, if enabled.
+    pub log_path: Option<&'a Path>,
+    /// Warning when config loading failed or was moved aside.
+    pub config_warning: Option<&'a str>,
+    /// Warning when SQLite is unavailable and quotes cannot be cached.
+    pub store_warning: Option<&'a str>,
+    /// Semantic configuration issues.
+    pub validation_issues: &'a [ValidationIssue],
+    /// Last refresh error, if any.
+    pub last_error: Option<&'a str>,
+    /// Timestamp of the last successful load/refresh (Unix seconds).
+    pub last_success_ts: Option<i64>,
+    /// Application version.
+    pub version: &'a str,
+}
+
+/// Render one frame inside the root `Ui` and return the user action.
+pub fn show(ui: &mut Ui, state: &mut UiState, view: &ViewModel<'_>) -> UiAction {
+    let p = Palette::from_craft_theme();
+    let lang = state.lang;
+    let mut action = UiAction::None;
+
+    // Keyboard shortcuts, ignored while a widget wants text input.
+    if !ui.ctx().egui_wants_keyboard_input() {
+        let (refresh, layout, screen_key) = ui.ctx().input(|i| {
+            let refresh = i.key_pressed(egui::Key::R)
+                && !i.modifiers.ctrl
+                && !i.modifiers.command
+                && !i.modifiers.alt;
+            let layout = i.key_pressed(egui::Key::C)
+                && !i.modifiers.ctrl
+                && !i.modifiers.command
+                && !i.modifiers.alt;
+            let screen = if i.key_pressed(egui::Key::Num1) {
+                Some(Screen::Dashboard)
+            } else if i.key_pressed(egui::Key::Num2) {
+                Some(Screen::Detail)
+            } else if i.key_pressed(egui::Key::Num3) {
+                Some(Screen::Alerts)
+            } else if i.key_pressed(egui::Key::Num4) {
+                Some(Screen::Settings)
+            } else if i.key_pressed(egui::Key::Num5) {
+                Some(Screen::About)
+            } else {
+                None
+            };
+            (refresh, layout, screen)
+        });
+        if refresh {
+            action = UiAction::Refresh;
+        }
+        if layout && state.screen == Screen::Dashboard {
+            state.layout = state.layout.toggled();
+        }
+        if let Some(screen) = screen_key {
+            state.screen = screen;
+        }
+    }
+
+    sidebar(ui, &p, state, lang);
+    header(ui, &p, state, lang, view, &mut action);
+    status_bar(ui, &p, lang, view);
+
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new().fill(p.bg).inner_margin(Margin::same(24)))
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| match state.screen {
+                    Screen::Dashboard => dashboard(ui, &p, state, view, lang, &mut action),
+                    Screen::Detail => detail(ui, &p, state, view, lang),
+                    Screen::Alerts => alerts(ui, &p, view, lang),
+                    Screen::Settings => settings(ui, &p, state, view, lang, &mut action),
+                    Screen::About => about(ui, &p, view, lang),
+                });
+        });
+
+    action
+}
+
+fn sidebar(ui: &mut Ui, p: &Palette, state: &mut UiState, lang: Lang) {
+    egui::Panel::left("vigil-nav")
+        .resizable(false)
+        .exact_size(216.0)
+        .frame(
+            egui::Frame::new()
+                .fill(p.sidebar)
+                .inner_margin(Margin::symmetric(14, 18)),
+        )
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                draw_brand_icon(ui, p, 34.0);
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(RichText::new("VIGIL").size(18.0).strong().color(p.text));
+                    ui.label(
+                        RichText::new(tr(lang, "MARKET WATCH"))
+                            .size(9.0)
+                            .color(p.text_muted),
+                    );
+                });
+            });
+            ui.add_space(22.0);
+            for (index, screen) in Screen::ALL.into_iter().enumerate() {
+                let label = format!("{}   {}", index + 1, tr(lang, screen.label()));
+                if nav_button(ui, p, &label, state.screen == screen) {
+                    state.screen = screen;
+                }
+                ui.add_space(4.0);
+            }
+            ui.add_space(24.0);
+            ui.label(
+                RichText::new(tr(lang, "Phase 4 · Foundation"))
+                    .size(11.0)
+                    .color(p.text_faint),
+            );
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(tr(lang, "R Refresh · C Layout · 1–5 Screens"))
+                    .size(10.5)
+                    .color(p.text_faint),
+            );
+        });
+}
+
+fn nav_button(ui: &mut Ui, p: &Palette, label: &str, selected: bool) -> bool {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 38.0), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let fill = if selected {
+        p.accent.gamma_multiply(0.16)
+    } else if response.hovered() {
+        p.raised
+    } else {
+        Color32::TRANSPARENT
+    };
+    let border = if selected {
+        p.accent.gamma_multiply(0.55)
+    } else {
+        Color32::TRANSPARENT
+    };
+    if fill != Color32::TRANSPARENT {
+        ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+    }
+    if border != Color32::TRANSPARENT {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(8),
+            Stroke::new(1.0, border),
+            StrokeKind::Inside,
+        );
+    }
+    let text_color = if selected {
+        p.accent
+    } else if response.hovered() {
+        p.text
+    } else {
+        p.text_muted
+    };
+    ui.painter().text(
+        rect.left_center() + Vec2::new(12.0, 0.0),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.0),
+        text_color,
+    );
+    response.clicked()
+}
+
+fn header(
+    ui: &mut Ui,
+    p: &Palette,
+    state: &mut UiState,
+    lang: Lang,
+    view: &ViewModel<'_>,
+    action: &mut UiAction,
+) {
+    egui::Panel::top("vigil-header")
+        .exact_size(64.0)
+        .frame(
+            egui::Frame::new()
+                .fill(p.bg)
+                .inner_margin(Margin::symmetric(24, 14)),
+        )
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(tr(lang, state.screen.label()))
+                        .size(20.0)
+                        .strong()
+                        .color(p.text),
+                );
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    let refreshing = view.status == DataStatus::Refreshing;
+                    let label = if refreshing {
+                        tr(lang, "Refreshing")
+                    } else {
+                        tr(lang, "Refresh")
+                    };
+                    let button = egui::Button::new(
+                        RichText::new(label)
+                            .color(if refreshing { p.text_faint } else { p.bg })
+                            .strong(),
+                    )
+                    .fill(if refreshing { p.raised } else { p.accent })
+                    .stroke(Stroke::new(
+                        1.0,
+                        if refreshing { p.border } else { p.accent },
+                    ))
+                    .corner_radius(8);
+                    if ui.add_enabled(!refreshing, button).clicked() {
+                        *action = UiAction::Refresh;
+                    }
+                    ui.add_space(8.0);
+                    status_pill(ui, p, lang, view.status);
+                });
+            });
+        });
+}
+
+fn status_pill(ui: &mut Ui, p: &Palette, lang: Lang, status: DataStatus) {
+    let color = match status {
+        DataStatus::Live => p.positive,
+        DataStatus::Refreshing => p.accent,
+        DataStatus::Stale => p.warning,
+        DataStatus::Offline => p.negative,
+        DataStatus::Idle => p.text_muted,
+    };
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.14))
+        .stroke(Stroke::new(1.0, color.gamma_multiply(0.45)))
+        .corner_radius(CornerRadius::same(20))
+        .inner_margin(Margin::symmetric(12, 5))
+        .show(ui, |ui| {
+            let label = format!("● {}", tr(lang, status.label_key()));
+            ui.label(RichText::new(label).size(11.5).color(color));
+        });
+}
+
+fn status_bar(ui: &mut Ui, p: &Palette, lang: Lang, view: &ViewModel<'_>) {
+    egui::Panel::bottom("vigil-status")
+        .resizable(false)
+        .frame(
+            egui::Frame::new()
+                .fill(p.sidebar)
+                .inner_margin(Margin::symmetric(16, 7)),
+        )
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(tr(lang, "Data provided by CoinGecko"))
+                        .size(10.5)
+                        .color(p.text_faint),
+                );
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if let Some(err) = view.last_error {
+                        ui.label(RichText::new(tr(lang, err)).size(10.5).color(p.warning));
+                    }
+                    ui.label(
+                        RichText::new(format!(
+                            "{} {}",
+                            tr(lang, "Last update:"),
+                            format::time_utc(view.last_success_ts)
+                        ))
+                        .size(10.5)
+                        .color(p.text_muted),
+                    );
+                });
+            });
+        });
+}
+
+fn banner(ui: &mut Ui, p: &Palette, color: Color32, title: &str, body: Option<&str>) {
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.10))
+        .stroke(Stroke::new(1.0, color.gamma_multiply(0.45)))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.label(RichText::new(title).color(color).strong());
+            if let Some(body) = body {
+                ui.label(RichText::new(body).size(12.0).color(p.text_muted));
+            }
+        });
+}
+
+fn section_title(ui: &mut Ui, p: &Palette, lang: Lang, title: &str, subtitle: Option<&str>) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(tr(lang, title))
+                .size(15.0)
+                .strong()
+                .color(p.text),
+        );
+        if let Some(subtitle) = subtitle {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(tr(lang, subtitle))
+                    .size(10.5)
+                    .color(p.text_muted),
+            );
+        }
+    });
+}
+
+fn dashboard(
+    ui: &mut Ui,
+    p: &Palette,
+    state: &mut UiState,
+    view: &ViewModel<'_>,
+    lang: Lang,
+    action: &mut UiAction,
+) {
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(
+                RichText::new(tr(lang, "Market overview"))
+                    .size(24.0)
+                    .strong()
+                    .color(p.text),
+            );
+            ui.label(
+                RichText::new(tr(lang, "Watchlist prices, freshness and 24h change."))
+                    .size(12.5)
+                    .color(p.text_muted),
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            let label = match state.layout {
+                Layout::Cards => tr(lang, "Table view"),
+                Layout::Table => tr(lang, "Cards view"),
+            };
+            if ui
+                .add(
+                    egui::Button::new(RichText::new(label).color(p.text))
+                        .fill(p.surface)
+                        .stroke(Stroke::new(1.0, p.border))
+                        .corner_radius(8),
+                )
+                .clicked()
+            {
+                state.layout = state.layout.toggled();
+            }
+        });
+    });
+    ui.add_space(12.0);
+    if let Some(warning) = view.config_warning {
+        banner(
+            ui,
+            p,
+            p.warning,
+            tr(
+                lang,
+                "Configuration could not be loaded; using the last valid configuration.",
+            ),
+            Some(warning),
+        );
+        ui.add_space(10.0);
+    }
+    if let Some(warning) = view.store_warning {
+        banner(
+            ui,
+            p,
+            p.warning,
+            tr(lang, "Data store unavailable; quotes will not be cached."),
+            Some(warning),
+        );
+        ui.add_space(10.0);
+    }
+    if let Some(err) = view.last_error {
+        banner(
+            ui,
+            p,
+            p.negative,
+            tr(lang, "The last refresh failed."),
+            Some(tr(lang, err)),
+        );
+        ui.add_space(10.0);
+    }
+    let has_any_quote = view
+        .watchlist
+        .iter()
+        .any(|a| view.quotes.iter().any(|q| q.asset == a.key));
+    if !has_any_quote {
+        let message = match view.status {
+            DataStatus::Refreshing => tr(lang, "Waiting for the first refresh."),
+            _ => tr(lang, "No cached data. Check the connection and refresh."),
+        };
+        card_frame(p).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                RichText::new(tr(lang, "No quotes yet."))
+                    .size(16.0)
+                    .strong()
+                    .color(p.text),
+            );
+            ui.label(RichText::new(message).size(12.5).color(p.text_muted));
+        });
+        return;
+    }
+
+    match state.layout {
+        Layout::Cards => {
+            for kind in [AssetKind::Crypto, AssetKind::UsStock, AssetKind::Psi20] {
+                let assets: Vec<&Asset> =
+                    view.watchlist.iter().filter(|a| a.kind == kind).collect();
+                if assets.is_empty() {
+                    continue;
+                }
+                let subtitle = match kind {
+                    AssetKind::Crypto => Some("Source: CoinGecko"),
+                    _ => None,
+                };
+                section_title(ui, p, lang, kind_section_label(kind), subtitle);
+                ui.add_space(6.0);
+                let spacing = 12.0;
+                let avail = ui.available_width();
+                let columns = if avail > 1120.0 {
+                    3
+                } else if avail > 680.0 {
+                    2
+                } else {
+                    1
+                };
+                let card_width =
+                    ((avail - spacing * (columns - 1) as f32) / columns as f32).max(220.0);
+                // Explicit rows give deterministic widths and click targets.
+                for row in assets.chunks(columns) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = spacing;
+                        for asset in row {
+                            let quote = view.quotes.iter().find(|q| q.asset == asset.key);
+                            asset_card(ui, p, state, lang, asset, quote, card_width);
+                        }
+                    });
+                    ui.add_space(spacing);
+                }
+                ui.add_space(6.0);
+            }
+        }
+        Layout::Table => watchlist_table(ui, p, state, view, lang, action),
+    }
+}
+
+fn kind_section_label(kind: AssetKind) -> &'static str {
+    match kind {
+        AssetKind::Crypto => "Crypto",
+        AssetKind::UsStock => "US stocks",
+        AssetKind::Psi20 => "PSI-20",
+    }
+}
+
+fn asset_card(
+    ui: &mut Ui,
+    p: &Palette,
+    state: &mut UiState,
+    lang: Lang,
+    asset: &Asset,
+    quote: Option<&Quote>,
+    width: f32,
+) {
+    let response = ui
+        .allocate_ui_with_layout(
+            Vec2::new(width, 136.0),
+            egui::Layout::top_down(Align::LEFT),
+            |ui| {
+                ui.set_min_width(width);
+                ui.set_max_width(width);
+                card_frame(p).show(ui, |ui| {
+                    ui.set_min_width(width - 32.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(&asset.symbol)
+                                .size(16.0)
+                                .strong()
+                                .color(p.text),
+                        );
+                        ui.label(RichText::new(&asset.name).size(11.5).color(p.text_muted));
+                    });
+                    ui.add_space(4.0);
+                    match quote.filter(|q| q.price.is_finite()) {
+                        Some(q) => {
+                            ui.label(
+                                RichText::new(format::price(q.price, &q.currency, lang))
+                                    .size(22.0)
+                                    .strong()
+                                    .monospace()
+                                    .color(p.text),
+                            );
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                let change = q.change_percent_24h;
+                                let color = match change {
+                                    Some(v) if v > 0.0 => p.positive,
+                                    Some(v) if v < 0.0 => p.negative,
+                                    _ => p.text_muted,
+                                };
+                                ui.label(
+                                    RichText::new(format::percent(change, lang))
+                                        .size(13.0)
+                                        .strong()
+                                        .color(color),
+                                );
+                                ui.label(
+                                    RichText::new(tr(lang, "24h"))
+                                        .size(11.0)
+                                        .color(p.text_faint),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(format::time_utc(Some(q.quote_ts)))
+                                            .size(10.5)
+                                            .color(p.text_faint),
+                                    );
+                                });
+                            });
+                        }
+                        None => {
+                            ui.label(
+                                RichText::new("—")
+                                    .size(22.0)
+                                    .strong()
+                                    .monospace()
+                                    .color(p.text_faint),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(tr(lang, "No data"))
+                                    .size(11.5)
+                                    .color(p.text_faint),
+                            );
+                        }
+                    }
+                });
+            },
+        )
+        .response;
+    let click = ui
+        .interact(
+            response.rect,
+            ui.make_persistent_id(("vigil-card", &asset.key)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if click.clicked() {
+        state.selected_asset = Some(asset.key.clone());
+        state.screen = Screen::Detail;
+    }
+}
+
+fn watchlist_table(
+    ui: &mut Ui,
+    p: &Palette,
+    state: &mut UiState,
+    view: &ViewModel<'_>,
+    lang: Lang,
+    action: &mut UiAction,
+) {
+    card_frame(p).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        egui::Grid::new("vigil-watchlist-table")
+            .num_columns(6)
+            .striped(true)
+            .spacing([18.0, 8.0])
+            .show(ui, |ui| {
+                for header in ["Asset", "Name", "Price", "24h", "Updated", "Source"] {
+                    ui.label(
+                        RichText::new(tr(lang, header))
+                            .size(10.5)
+                            .color(p.text_muted)
+                            .strong(),
+                    );
+                }
+                ui.end_row();
+                for asset in view.watchlist {
+                    let quote = view.quotes.iter().find(|q| q.asset == asset.key);
+                    if ui
+                        .add(
+                            egui::Label::new(RichText::new(&asset.symbol).strong().color(p.accent))
+                                .sense(Sense::click()),
+                        )
+                        .clicked()
+                    {
+                        state.selected_asset = Some(asset.key.clone());
+                        state.screen = Screen::Detail;
+                        *action = UiAction::None;
+                    }
+                    ui.label(RichText::new(&asset.name).size(12.0).color(p.text_muted));
+                    match quote {
+                        Some(q) => {
+                            let color = match q.change_percent_24h {
+                                Some(v) if v > 0.0 => p.positive,
+                                Some(v) if v < 0.0 => p.negative,
+                                _ => p.text_muted,
+                            };
+                            ui.label(
+                                RichText::new(format::price(q.price, &q.currency, lang))
+                                    .monospace()
+                                    .color(p.text),
+                            );
+                            ui.label(
+                                RichText::new(format::percent(q.change_percent_24h, lang))
+                                    .color(color),
+                            );
+                            ui.label(
+                                RichText::new(format::time_utc(Some(q.quote_ts)))
+                                    .size(11.0)
+                                    .color(p.text_faint),
+                            );
+                            ui.label(RichText::new(&q.source).size(11.0).color(p.text_faint));
+                        }
+                        None => {
+                            ui.label(RichText::new("—").color(p.text_faint));
+                            ui.label(RichText::new("—").color(p.text_faint));
+                            ui.label(
+                                RichText::new(tr(lang, "No data"))
+                                    .size(11.0)
+                                    .color(p.text_faint),
+                            );
+                            ui.label(RichText::new("—").size(11.0).color(p.text_faint));
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+    });
+}
+
+fn detail(ui: &mut Ui, p: &Palette, state: &mut UiState, view: &ViewModel<'_>, lang: Lang) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(tr(lang, "Asset detail"))
+                .size(24.0)
+                .strong()
+                .color(p.text),
+        );
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .add(
+                    egui::Button::new(RichText::new(tr(lang, "Back to Dashboard")).color(p.text))
+                        .fill(p.surface)
+                        .stroke(Stroke::new(1.0, p.border))
+                        .corner_radius(8),
+                )
+                .clicked()
+            {
+                state.screen = Screen::Dashboard;
+            }
+        });
+    });
+    ui.add_space(12.0);
+    let selected = state
+        .selected_asset
+        .as_deref()
+        .and_then(|key| view.watchlist.iter().find(|a| a.key == key));
+    let Some(asset) = selected else {
+        card_frame(p).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                RichText::new(tr(lang, "Select an asset on the Dashboard."))
+                    .size(14.0)
+                    .color(p.text_muted),
+            );
+        });
+        return;
+    };
+    let quote = view.quotes.iter().find(|q| q.asset == asset.key);
+    card_frame(p).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(&asset.symbol)
+                            .size(28.0)
+                            .strong()
+                            .color(p.text),
+                    );
+                    ui.label(RichText::new(&asset.name).size(14.0).color(p.text_muted));
+                });
+                ui.label(
+                    RichText::new(tr(lang, kind_section_label(asset.kind)))
+                        .size(11.0)
+                        .color(p.accent),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if let Some(q) = quote {
+                    let color = match q.change_percent_24h {
+                        Some(v) if v > 0.0 => p.positive,
+                        Some(v) if v < 0.0 => p.negative,
+                        _ => p.text_muted,
+                    };
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(format::price(q.price, &q.currency, lang))
+                                .size(26.0)
+                                .strong()
+                                .monospace()
+                                .color(p.text),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "{} 24h",
+                                format::percent(q.change_percent_24h, lang)
+                            ))
+                            .size(13.0)
+                            .color(color),
+                        );
+                    });
+                } else {
+                    ui.label(
+                        RichText::new("—")
+                            .size(26.0)
+                            .monospace()
+                            .color(p.text_faint),
+                    );
+                }
+            });
+        });
+        ui.add_space(12.0);
+        ui.separator();
+        ui.add_space(8.0);
+        match quote {
+            Some(q) => {
+                let delay = match q.delay_minutes {
+                    Some(0) => tr(lang, "Immediate").to_owned(),
+                    Some(minutes) => format!("{minutes} {}", tr(lang, "minutes")),
+                    None => "—".to_owned(),
+                };
+                egui::Grid::new("vigil-detail-stats")
+                    .num_columns(4)
+                    .spacing([28.0, 6.0])
+                    .show(ui, |ui| {
+                        stat(
+                            ui,
+                            p,
+                            lang,
+                            "Day high",
+                            &q.day_high
+                                .map(|v| format::price(v, &q.currency, lang))
+                                .unwrap_or_else(|| "—".to_owned()),
+                        );
+                        stat(
+                            ui,
+                            p,
+                            lang,
+                            "Day low",
+                            &q.day_low
+                                .map(|v| format::price(v, &q.currency, lang))
+                                .unwrap_or_else(|| "—".to_owned()),
+                        );
+                        ui.end_row();
+                        stat(
+                            ui,
+                            p,
+                            lang,
+                            "Volume (24h)",
+                            &q.volume
+                                .map(|v| {
+                                    format!("{} {}", format::volume(Some(v), lang), q.currency)
+                                })
+                                .unwrap_or_else(|| "—".to_owned()),
+                        );
+                        stat(ui, p, lang, "Provider delay", &delay);
+                        ui.end_row();
+                        stat(ui, p, lang, "Updated", &format::time_utc(Some(q.quote_ts)));
+                        stat(ui, p, lang, "Source", &q.source);
+                        ui.end_row();
+                    });
+            }
+            None => {
+                ui.label(RichText::new(tr(lang, "No quotes yet.")).color(p.text_muted));
+            }
+        }
+    });
+    ui.add_space(12.0);
+    card_frame(p).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new(tr(lang, "Sparkline (illustrative, 7 days)"))
+                .size(13.0)
+                .color(p.text_muted),
+        );
+        ui.add_space(6.0);
+        let points: &[f64] = quote.map(|q| q.sparkline.as_slice()).unwrap_or(&[]);
+        if points.len() >= 2 {
+            let (rect, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 180.0), Sense::hover());
+            ui.painter().rect_filled(rect, CornerRadius::same(8), p.bg);
+            let min = points.iter().copied().fold(f64::INFINITY, f64::min);
+            let max = points.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let span = (max - min).max(f64::EPSILON);
+            let pts: Vec<egui::Pos2> = points
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let x = rect.left()
+                        + 10.0
+                        + (rect.width() - 20.0) * (i as f32 / (points.len() - 1) as f32);
+                    let y =
+                        rect.bottom() - 12.0 - (rect.height() - 24.0) * ((*v - min) / span) as f32;
+                    egui::pos2(x, y)
+                })
+                .collect();
+            ui.painter()
+                .add(egui::Shape::line(pts, Stroke::new(2.0, p.accent)));
+        } else {
+            ui.label(
+                RichText::new(tr(lang, "No sparkline cached for this asset."))
+                    .size(12.0)
+                    .color(p.text_faint),
+            );
+        }
+    });
+    ui.add_space(12.0);
+    card_frame(p).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new(tr(lang, "Price chart and indicators arrive in Phase 5."))
+                .size(13.0)
+                .color(p.text_muted),
+        );
+    });
+}
+
+fn stat(ui: &mut Ui, p: &Palette, lang: Lang, label: &str, value: &str) {
+    ui.vertical(|ui| {
+        ui.label(
+            RichText::new(tr(lang, label))
+                .size(10.5)
+                .color(p.text_faint),
+        );
+        ui.label(RichText::new(value).size(12.5).color(p.text));
+    });
+}
+
+fn alerts(ui: &mut Ui, p: &Palette, view: &ViewModel<'_>, lang: Lang) {
+    ui.label(
+        RichText::new(tr(lang, "Alerts"))
+            .size(24.0)
+            .strong()
+            .color(p.text),
+    );
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(tr(lang, "Alert evaluation and history arrive in Phase 6."))
+            .size(12.5)
+            .color(p.text_muted),
+    );
+    ui.add_space(12.0);
+    card_frame(p).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new(tr(lang, "No alerts yet."))
+                .size(14.0)
+                .strong()
+                .color(p.text),
+        );
+        ui.add_space(10.0);
+        alert_defaults(
+            ui,
+            p,
+            lang,
+            &view.config.alerts,
+            "Crypto defaults:",
+            &view.config.alerts.crypto,
+        );
+        ui.add_space(6.0);
+        alert_defaults(
+            ui,
+            p,
+            lang,
+            &view.config.alerts,
+            "Stock defaults:",
+            &view.config.alerts.stock,
+        );
+        ui.add_space(12.0);
+        ui.separator();
+        ui.add_space(8.0);
+        egui::Grid::new("vigil-alert-assets")
+            .num_columns(3)
+            .spacing([24.0, 6.0])
+            .show(ui, |ui| {
+                for header in ["Asset", "Price above", "Price below"] {
+                    ui.label(
+                        RichText::new(tr(lang, header))
+                            .size(10.5)
+                            .color(p.text_muted)
+                            .strong(),
+                    );
+                }
+                ui.end_row();
+                if view.config.alerts.asset.is_empty() {
+                    ui.label(
+                        RichText::new(tr(lang, "Not configured"))
+                            .size(12.0)
+                            .color(p.text_faint),
+                    );
+                    ui.label("—");
+                    ui.label("—");
+                    ui.end_row();
+                }
+                for rule in &view.config.alerts.asset {
+                    ui.label(RichText::new(&rule.key).strong().color(p.text));
+                    ui.label(
+                        RichText::new(
+                            rule.price_above
+                                .map(|v| plain_number(v, lang))
+                                .unwrap_or_else(|| "—".to_owned()),
+                        )
+                        .monospace(),
+                    );
+                    ui.label(
+                        RichText::new(
+                            rule.price_below
+                                .map(|v| plain_number(v, lang))
+                                .unwrap_or_else(|| "—".to_owned()),
+                        )
+                        .monospace(),
+                    );
+                    ui.end_row();
+                }
+            });
+    });
+}
+
+fn alert_defaults(
+    ui: &mut Ui,
+    p: &Palette,
+    lang: Lang,
+    alerts: &Alerts,
+    heading: &str,
+    kind: &AlertKind,
+) {
+    let cooldown = alerts
+        .cooldown_minutes
+        .or(kind.cooldown_minutes)
+        .unwrap_or(120);
+    let change = alerts
+        .change_threshold_pct
+        .or(kind.change_threshold_pct)
+        .unwrap_or(10.0);
+    let rsi_high = alerts.rsi_high.or(kind.rsi_high).unwrap_or(80.0);
+    let rsi_low = alerts.rsi_low.or(kind.rsi_low).unwrap_or(20.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(tr(lang, heading))
+                .size(12.0)
+                .strong()
+                .color(p.text),
+        );
+        ui.label(
+            RichText::new(format!(
+                "{}: {cooldown} {}",
+                tr(lang, "Cooldown"),
+                tr(lang, "minutes")
+            ))
+            .size(12.0)
+            .color(p.text_muted),
+        );
+        ui.label(
+            RichText::new(format!(
+                "{}: ±{}%",
+                tr(lang, "Change threshold"),
+                format::percent_plain(change, lang)
+            ))
+            .size(12.0)
+            .color(p.text_muted),
+        );
+        ui.label(
+            RichText::new(format!(
+                "{}: {} / {}",
+                tr(lang, "RSI band"),
+                format::percent_plain(rsi_high, lang),
+                format::percent_plain(rsi_low, lang)
+            ))
+            .size(12.0)
+            .color(p.text_muted),
+        );
+    });
+}
+
+fn plain_number(value: f64, lang: Lang) -> String {
+    let sep: &str = if lang == Lang::PtPt { "," } else { "." };
+    format!("{value:.2}").replace('.', sep)
+}
+
+fn settings(
+    ui: &mut Ui,
+    p: &Palette,
+    state: &mut UiState,
+    view: &ViewModel<'_>,
+    lang: Lang,
+    action: &mut UiAction,
+) {
+    ui.label(
+        RichText::new(tr(lang, "Settings"))
+            .size(24.0)
+            .strong()
+            .color(p.text),
+    );
+    ui.add_space(12.0);
+    if let Some(warning) = view.config_warning {
+        banner(
+            ui,
+            p,
+            p.warning,
+            tr(
+                lang,
+                "Configuration could not be loaded; using the last valid configuration.",
+            ),
+            Some(warning),
+        );
+        ui.add_space(10.0);
+    }
+    if let Some(warning) = view.store_warning {
+        banner(
+            ui,
+            p,
+            p.warning,
+            tr(lang, "Data store unavailable; quotes will not be cached."),
+            Some(warning),
+        );
+        ui.add_space(10.0);
+    }
+    if !view.validation_issues.is_empty() {
+        card_frame(p).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                RichText::new(tr(lang, "Configuration problems"))
+                    .strong()
+                    .color(p.warning),
+            );
+            for issue in view.validation_issues {
+                ui.label(
+                    RichText::new(format!("{}: {}", issue.field, issue.message))
+                        .size(12.0)
+                        .color(p.text_muted),
+                );
+            }
+        });
+        ui.add_space(10.0);
+    }
+    card_frame(p).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new(tr(lang, "Active paths"))
+                .strong()
+                .color(p.text),
+        );
+        ui.add_space(6.0);
+        path_row(ui, p, lang, "Configuration", view.config_path);
+        path_row(ui, p, lang, "Data", view.data_path);
+        path_row(ui, p, lang, "Logs", view.log_path);
+    });
+    ui.add_space(10.0);
+    card_frame(p).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(RichText::new(tr(lang, "Language")).strong().color(p.text));
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            for (code, label) in [
+                ("auto", "Auto"),
+                ("en", "English"),
+                ("pt-pt", "Português (PT)"),
+            ] {
+                let selected = state.language_setting == code;
+                let fill = if selected {
+                    p.accent.gamma_multiply(0.20)
+                } else {
+                    p.raised
+                };
+                let stroke = if selected { p.accent } else { p.border };
+                let text_color = if selected { p.accent } else { p.text };
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new(tr(lang, label)).color(text_color))
+                            .fill(fill)
+                            .stroke(Stroke::new(1.0, stroke))
+                            .corner_radius(8),
+                    )
+                    .clicked()
+                {
+                    state.language_setting = code.to_owned();
+                    state.lang = resolve_language_setting(code);
+                    *action = UiAction::SetLanguage(code.to_owned());
+                }
+            }
+        });
+    });
+    ui.add_space(10.0);
+    card_frame(p).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(tr(lang, "Refresh interval"))
+                    .strong()
+                    .color(p.text),
+            );
+            ui.label(
+                RichText::new(format!(
+                    "{} {}",
+                    view.config.general.refresh_seconds,
+                    tr(lang, "seconds")
+                ))
+                .monospace()
+                .color(p.text_muted),
+            );
+        });
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(tr(
+                lang,
+                "Configuration is read from config.toml. Edit it and reload.",
+            ))
+            .size(12.0)
+            .color(p.text_muted),
+        );
+        ui.add_space(8.0);
+        if ui
+            .add(
+                egui::Button::new(RichText::new(tr(lang, "Reload config")).color(p.text))
+                    .fill(p.raised)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(8),
+            )
+            .clicked()
+        {
+            *action = UiAction::ReloadConfig;
+        }
+    });
+}
+
+fn path_row(ui: &mut Ui, p: &Palette, lang: Lang, label: &str, path: Option<&Path>) {
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [120.0, 18.0],
+            egui::Label::new(
+                RichText::new(tr(lang, label))
+                    .size(12.0)
+                    .color(p.text_muted),
+            ),
+        );
+        let value = path
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| tr(lang, "(disabled)").to_owned());
+        ui.label(RichText::new(value).size(12.0).monospace().color(p.text));
+    });
+}
+
+fn about(ui: &mut Ui, p: &Palette, view: &ViewModel<'_>, lang: Lang) {
+    ui.label(
+        RichText::new(tr(lang, "About Vigil"))
+            .size(24.0)
+            .strong()
+            .color(p.text),
+    );
+    ui.add_space(12.0);
+    card_frame(p).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            draw_brand_icon(ui, p, 64.0);
+            ui.add_space(8.0);
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Vigil").size(26.0).strong().color(p.text));
+                ui.label(
+                    RichText::new(tr(lang, "Local-first market watch for crypto and stocks."))
+                        .size(13.0)
+                        .color(p.text_muted),
+                );
+            });
+        });
+        ui.add_space(14.0);
+        ui.separator();
+        ui.add_space(8.0);
+        egui::Grid::new("vigil-about-grid")
+            .num_columns(2)
+            .spacing([24.0, 8.0])
+            .show(ui, |ui| {
+                about_row(ui, p, lang, "Version", view.version);
+                about_row(
+                    ui,
+                    p,
+                    lang,
+                    "Stack",
+                    tr(lang, "Rust · egui via Craft · SQLite"),
+                );
+                about_row(
+                    ui,
+                    p,
+                    lang,
+                    "Data sources",
+                    tr(
+                        lang,
+                        "CoinGecko (crypto, keyless). Stock providers arrive in Phase 5.",
+                    ),
+                );
+                about_row(ui, p, lang, "License", tr(lang, "MIT"));
+            });
+        ui.add_space(12.0);
+        ui.label(
+            RichText::new(tr(lang, "© 2026 Marcelo Salvador"))
+                .size(11.0)
+                .color(p.text_faint),
+        );
+    });
+}
+
+fn about_row(ui: &mut Ui, p: &Palette, lang: Lang, label: &str, value: &str) {
+    ui.label(
+        RichText::new(tr(lang, label))
+            .size(11.5)
+            .color(p.text_faint),
+    );
+    ui.label(RichText::new(value).size(12.5).color(p.text));
+    ui.end_row();
+}
+
+fn draw_brand_icon(ui: &mut Ui, p: &Palette, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let painter = ui.painter();
+    let radius = size * 0.22;
+    painter.rect_filled(rect, CornerRadius::same(radius as u8), p.surface);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(radius as u8),
+        Stroke::new(1.0, p.border),
+        StrokeKind::Inside,
+    );
+    let center = rect.center();
+    let r = size * 0.32;
+    let diamond = vec![
+        egui::pos2(center.x, center.y - r),
+        egui::pos2(center.x + r, center.y),
+        egui::pos2(center.x, center.y + r),
+        egui::pos2(center.x - r, center.y),
+        egui::pos2(center.x, center.y - r),
+    ];
+    painter.add(egui::Shape::line(
+        diamond,
+        Stroke::new((size * 0.045).max(1.5), p.accent),
+    ));
+    painter.circle_filled(center, size * 0.115, p.accent);
+    painter.circle_filled(center, size * 0.05, p.sand);
+    let glint = egui::pos2(center.x - size * 0.19, center.y - size * 0.17);
+    painter.circle_filled(glint, size * 0.035, p.accent);
+}

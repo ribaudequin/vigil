@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# AppImage entry point. `vigil backtest ...` dispatches to the bundled CLI.
+set -euo pipefail
+HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+if [[ "${1:-}" == "backtest" ]]; then
+  shift
+  exec "$HERE/usr/bin/vigil-backtest" "$@"
+fi
+exec "$HERE/usr/bin/vigil" "$@"

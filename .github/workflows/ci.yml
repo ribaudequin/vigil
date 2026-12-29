@@ -12,25 +12,265 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    name: Format, lint and test
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-
+  linux-fast:
+    name: Format, lint, tests, xtask (Linux)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev \
+            libgtk-3-dev libayatana-appindicator3-dev pkg-config cmake
+
+      - name: Install Rust 1.98.1
+        run: rustup toolchain install 1.98.1 --profile minimal --component rustfmt,clippy && rustup default 1.98.1
+
+      - name: Cache Cargo and rustup
+        uses: Swatinem/rust-cache@v2
         with:
-          components: rustfmt, clippy
+          key: linux-fast
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+      - name: Format, clippy, tests, layers, pins, i18n, tag checks
+        run: cargo xtask ci
 
-      - name: Lint
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+  msrv:
+    name: MSRV 1.95 (Linux)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Test
-        run: cargo test --workspace --locked
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev \
+            libgtk-3-dev pkg-config cmake
+
+      - name: Install Rust 1.95.0
+        run: rustup toolchain install 1.95.0 --profile minimal --component clippy && rustup default 1.95.0
+
+      - name: Cache Cargo and rustup
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv-1.95
+
+      - name: Check workspace on MSRV
+        run: cargo check --workspace --locked --all-targets
+
+  test:
+    name: Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            name: linux-x86_64
+          - os: windows-2025
+            name: windows-x86_64
+          - os: macos-15
+            name: macos-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Verify macOS runner architecture
+        if: runner.os == 'macOS'
+        run: |
+          arch="$(uname -m)"
+          echo "runner architecture: $arch"
+          test "$arch" = "arm64"
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev \
+            libgtk-3-dev pkg-config cmake
+
+      - name: Install Rust 1.98.1
+        shell: bash
+        run: rustup toolchain install 1.98.1 --profile minimal --component rustfmt,clippy && rustup default 1.98.1
+
+      - name: Cache Cargo and rustup
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: tests-${{ matrix.name }}
+
+      - name: Run workspace tests and repository checks
+        shell: bash
+        run: |
+          cargo test --workspace --locked
+          cargo xtask layers
+          cargo xtask pins
+          cargo xtask i18n
+
+  package-linux:
+    name: Package and smoke (Linux x86_64)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Linux build and packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev \
+            libgtk-3-dev pkg-config cmake dpkg-dev xvfb squashfs-tools
+          # appimagetool is an AppImage itself; extract and install it as a plain tool.
+          curl -fsSL -o /tmp/appimagetool.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool.AppImage
+          /tmp/appimagetool.AppImage --appimage-extract >/dev/null
+          sudo mv squashfs-root /opt/appimagetool
+          echo "APPIMAGETOOL=/opt/appimagetool/AppRun" >> "$GITHUB_ENV"
+
+      - name: Install Rust 1.98.1
+        run: rustup toolchain install 1.98.1 --profile minimal && rustup default 1.98.1
+
+      - name: Cache Cargo and rustup
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: package-linux
+
+      - name: Build packages
+        run: bash packaging/linux/package.sh
+
+      - name: Smoke test .deb contents and icons
+        run: |
+          set -euo pipefail
+          DEB="$(ls dist/linux/vigil_*_amd64.deb)"
+          dpkg-deb -c "$DEB" > /tmp/deb-contents.txt
+          grep -q './usr/bin/vigil$' /tmp/deb-contents.txt
+          grep -q './usr/bin/vigil-backtest$' /tmp/deb-contents.txt
+          grep -q './usr/share/applications/vigil.desktop$' /tmp/deb-contents.txt
+          grep -q './usr/share/metainfo/io.github.vigil.Vigil.metainfo.xml$' /tmp/deb-contents.txt
+          grep -q './usr/share/icons/hicolor/256x256/apps/vigil.png$' /tmp/deb-contents.txt
+          grep -q './usr/share/vigil/icons/app/icon.ico$' /tmp/deb-contents.txt
+          grep -q './usr/share/vigil/icons/app/icon-256.png$' /tmp/deb-contents.txt
+          grep -q './usr/share/vigil/icons/tray/color/icon-24.png$' /tmp/deb-contents.txt
+          grep -q './usr/share/vigil/icons/mono/black/icon-32.png$' /tmp/deb-contents.txt
+          grep -q './usr/share/vigil/icons/mono/white/icon-32.png$' /tmp/deb-contents.txt
+          sudo apt-get install -y "./$DEB"
+          vigil --version
+          vigil-backtest --version
+          vigil-backtest --help >/dev/null
+          xvfb-run -a vigil --isolated --smoke-test
+
+      - name: Smoke test AppImage and backtest dispatch
+        run: |
+          set -euo pipefail
+          APPIMAGE="$(ls dist/linux/vigil-*_linux-x86_64.AppImage)"
+          chmod +x "$APPIMAGE"
+          "$APPIMAGE" --appimage-extract-and-run --version
+          "$APPIMAGE" --appimage-extract-and-run backtest --version
+          xvfb-run -a "$APPIMAGE" --appimage-extract-and-run --isolated --smoke-test
+
+  package-windows:
+    name: Package and smoke (Windows x86_64)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install NSIS
+        shell: pwsh
+        run: choco install nsis --no-progress -y
+
+      - name: Install Rust 1.98.1
+        shell: bash
+        run: rustup toolchain install 1.98.1 --profile minimal && rustup default 1.98.1
+
+      - name: Cache Cargo and rustup
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: package-windows
+
+      - name: Build portable ZIP and NSIS installer
+        shell: pwsh
+        run: ./packaging/windows/package.ps1
+
+      - name: Smoke test portable folder, icons and installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $stage = "dist\windows\Vigil"
+          & "$stage\vigil.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "portable vigil --version failed" }
+          & "$stage\vigil-backtest.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "portable vigil-backtest --version failed" }
+          & "$stage\vigil-backtest.exe" --help | Out-Null
+          & "$stage\vigil.exe" --isolated --smoke-test
+          if ($LASTEXITCODE -ne 0) { throw "portable smoke test failed" }
+          foreach ($required in @(
+              "icons\app\icon.ico", "icons\app\icon-256.png",
+              "icons\tray\color\icon-24.png", "icons\mono\black\icon-32.png", "icons\mono\white\icon-32.png")) {
+            if (-not (Test-Path (Join-Path $stage $required))) { throw "missing staged icon $required" }
+          }
+          $zip = "dist\windows\vigil-$version-windows-x86_64-portable.zip"
+          if (-not (Test-Path $zip)) { throw "portable zip missing" }
+          $setup = "dist\windows\vigil-$version-windows-x86_64-setup.exe"
+          if (-not (Test-Path $setup)) { throw "installer missing" }
+          Start-Process -FilePath $setup -ArgumentList "/S" -Wait
+          $installed = Join-Path $env:LOCALAPPDATA "Vigil"
+          & "$installed\vigil.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "installed vigil --version failed" }
+          & "$installed\vigil.exe" --isolated --smoke-test
+          if ($LASTEXITCODE -ne 0) { throw "installed smoke test failed" }
+          if (-not (Test-Path "$installed\icons\app\icon.ico")) { throw "installed icon.ico missing" }
+          Start-Process -FilePath "$installed\uninstall.exe" -ArgumentList "/S" -Wait
+
+  package-macos:
+    name: Package and smoke (macOS arm64)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Verify arm64 runner
+        run: |
+          arch="$(uname -m)"
+          echo "runner architecture: $arch"
+          test "$arch" = "arm64"
+
+      - name: Install Rust 1.98.1
+        run: rustup toolchain install 1.98.1 --profile minimal && rustup default 1.98.1
+
+      - name: Cache Cargo and rustup
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: package-macos
+
+      - name: Build Vigil.app and DMG
+        run: bash packaging/macos/package.sh
+
+      - name: Smoke test app bundle, icons and DMG
+        run: |
+          set -euo pipefail
+          APP="dist/macos/Vigil.app"
+          "$APP/Contents/MacOS/vigil" --version
+          "$APP/Contents/MacOS/vigil-backtest" --version
+          "$APP/Contents/MacOS/vigil-backtest" --help >/dev/null
+          "$APP/Contents/MacOS/vigil" --isolated --smoke-test
+          test -f "$APP/Contents/Info.plist"
+          test -f "$APP/Contents/Resources/Vigil.icns"
+          test -f "$APP/Contents/Resources/icons/app/icon.ico"
+          test -f "$APP/Contents/Resources/icons/app/icon-256.png"
+          test -f "$APP/Contents/Resources/icons/tray/color/icon-24.png"
+          test -f "$APP/Contents/Resources/icons/mono/black/icon-32.png"
+          test -f "$APP/Contents/Resources/icons/mono/white/icon-32.png"
+          ls dist/macos/vigil-*_macos-arm64.dmg

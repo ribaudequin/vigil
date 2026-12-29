@@ -1,0 +1,22 @@
+[package]
+name = "vigil-persistence"
+description = "Vigil configuration, path isolation, window state and SQLite store."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+vigil-core = { workspace = true }
+craft = { workspace = true, features = ["settings", "atomic"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+ron = { workspace = true }
+rusqlite = { workspace = true }
+thiserror = { workspace = true }

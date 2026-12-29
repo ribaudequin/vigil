@@ -6,7 +6,7 @@
 
 Vigil is written in pure Rust with egui through `craft-ui` and `craft-theme`: a native window, with no Electron and no webview.
 
-> **Status:** phase 1 scaffold only. The v1 feature set below is planned; market data, the interface, alerts and the backtest are not implemented yet.
+> **Status:** phase 4 foundation. The workspace, configuration/isolation, SQLite cache, dark shell and live CoinGecko crypto lane are in place; stock providers, charts/indicators, alerts and the backtest arrive in the next phases.
 
 ## Planned for v1
 
@@ -43,10 +43,21 @@ cargo run -p vigil
 Run the checks locally:
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+cargo xtask ci
+cargo run -p vigil -- --isolated --smoke-test
 ```
+
+Optional startup switches: `--config-dir DIR`, `--data-dir DIR`, `--log-dir DIR` (empty disables that layer), `--isolated`, or the `VIGIL_CONFIG_DIR`, `VIGIL_DATA_DIR`, `VIGIL_LOG_DIR` and `VIGIL_ISOLATED=1` environment variables. Set `COINGECKO_API_KEY` to use a CoinGecko Demo key; the keyless lane works without it.
+
+Package spikes (unsigned, local or CI):
+
+```bash
+bash packaging/linux/package.sh
+pwsh packaging/windows/package.ps1
+bash packaging/macos/package.sh   # macOS only
+```
+
+The selected B smooth app icon, `icon.ico`, tray colour PNGs and monochrome black/white PNGs live in `assets/logo/chosen/app-b-smooth/` and are embedded in the window, Windows executables and each package's icon folders.
 
 ## Unsigned Builds — Not Unsafe
 

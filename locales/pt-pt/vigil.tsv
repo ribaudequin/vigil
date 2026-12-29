@@ -1,0 +1,91 @@
+# Vigil European Portuguese catalog. Columns: context<TAB>source<TAB>translation.
+# Context is empty for UI strings; the source column is the English string in the code.
+	Vigil	Vigil
+	MARKET WATCH	OBSERVATÓRIO DE MERCADO
+	Dashboard	Painel
+	Detail	Detalhe
+	Alerts	Alertas
+	Settings	Configuração
+	About	Acerca
+	Market overview	Visão geral do mercado
+	Watchlist prices, freshness and 24h change.	Preços da lista de acompanhamento, atualidade e variação de 24h.
+	Refresh	Atualizar
+	Refreshing	A atualizar
+	Export	Exportar
+	Table view	Vista de tabela
+	Cards view	Vista de cartões
+	Crypto	Cripto
+	US stocks	Ações EUA
+	PSI-20	PSI-20
+	Source: CoinGecko	Fonte: CoinGecko
+	USD	USD
+	Asset	Ativo
+	Name	Nome
+	Price	Preço
+	24h	24h
+	Updated	Atualizado
+	Source	Fonte
+	No data	Sem dados
+	Refreshing…	A atualizar…
+	Live	Em direto
+	Cached	Em cache
+	Offline	Offline
+	No quotes yet.	Ainda não existem cotações.
+	Waiting for the first refresh.	A aguardar a primeira atualização.
+	No cached data. Check the connection and refresh.	Sem dados em cache. Verifique a ligação e atualize.
+	Showing cached data; the last refresh failed.	A mostrar dados em cache; a última atualização falhou.
+	Data provided by CoinGecko	Dados fornecidos pela CoinGecko
+	Last update:	Última atualização:
+	Watchlist	A lista
+	R Refresh · C Layout · 1–5 Screens	R Atualizar · C Disposição · 1–5 Ecrãs
+	Asset detail	Detalhe do ativo
+	Select an asset on the Dashboard.	Selecione um ativo no Painel.
+	Sparkline (illustrative, 7 days)	Minigráfico (ilustrativo, 7 dias)
+	No sparkline cached for this asset.	Sem minigráfico em cache para este ativo.
+	Price chart and indicators arrive in Phase 5.	O gráfico de preços e os indicadores chegam na Fase 5.
+	Day high	Máximo do dia
+	Day low	Mínimo do dia
+	Volume (24h)	Volume (24h)
+	Provider delay	Atraso do fornecedor
+	Immediate	Imediato
+	minutes	minutes
+	Back to Dashboard	Voltar ao Painel
+	Alert evaluation and history arrive in Phase 6.	A avaliação e o histórico de alertas chegam na Fase 6.
+	No alerts yet.	Ainda não existem alertas.
+	Crypto defaults:	Cripto por omissão:
+	Stock defaults:	Ações por omissão:
+	Cooldown	Intervalo mínimo
+	Change threshold	Limiar de variação
+	RSI band	Banda RSI
+	Price above	Preço acima de
+	Price below	Preço abaixo de
+	Not configured	Não configurado
+	Active paths	Caminhos ativos
+	Configuration	Configuração
+	Data	Dados
+	Logs	Registos
+	(disabled)	(desativado)
+	Language	Idioma
+	Auto	Automático
+	English	English
+	Português (PT)	Português (PT)
+	Refresh interval	Intervalo de atualização
+	seconds	segundos
+	Reload config	Recarregar configuração
+	Configuration is read from config.toml. Edit it and reload.	A configuração é lida de config.toml. Edite o ficheiro e recarregue.
+	Configuration problems	Problemas de configuração
+	Configuration could not be loaded; using the last valid configuration.	A configuração não pôde ser carregada; a usar a última configuração válida.
+	Phase 4 · Foundation	Fase 4 · Fundação
+	About Vigil	Acerca do Vigil
+	Local-first market watch for crypto and stocks.	Observatório de mercado local para cripto e ações.
+	Version	Versão
+	Stack	Base tecnológica
+	Rust · egui via Craft · SQLite	Rust · egui via Craft · SQLite
+	Data sources	Fontes de dados
+	CoinGecko (crypto, keyless). Stock providers arrive in Phase 5.	CoinGecko (cripto, sem chave). Fornecedores de ações chegam na Fase 5.
+	License	Licença
+	MIT	MIT
+	© 2026 Marcelo Salvador	© 2026 Marcelo Salvador
+	Rate limited; waiting before the next refresh	Limite de pedidos atingido; a aguardar antes da próxima atualização
+	The last refresh failed.	A última atualização falhou.
+	Data store unavailable; quotes will not be cached.	Arquivo de dados indisponível; as cotações não serão guardadas em cache.

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Vigil
+GenericName=Market Watch
+Comment=Local-first market watch for crypto and stocks
+Exec=vigil %U
+Icon=vigil
+Terminal=false
+Categories=Finance;Office;Utility;
+StartupNotify=true
+StartupWMClass=vigil

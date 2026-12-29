@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.vigil.Vigil</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Vigil</name>
+  <summary>Local-first market watch for crypto and stocks</summary>
+  <description>
+    <p>Vigil is a native desktop market dashboard for crypto and stock watchlists. Quotes are cached locally in SQLite and refreshed on a timer through CoinGecko and other market data providers.</p>
+  </description>
+  <launchable type="desktop-id">vigil.desktop</launchable>
+  <url type="homepage">https://github.com/ribaudequin/vigil</url>
+  <developer id="io.github.vigil">
+    <name>Marcelo Salvador</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-28"/>
+  </releases>
+</component>
