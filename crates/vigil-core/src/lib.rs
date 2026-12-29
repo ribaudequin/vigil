@@ -92,6 +92,40 @@ pub struct Quote {
     pub sparkline: Vec<f64>,
 }
 
+/// Bar interval in seconds: 15 minutes (stock seed and detail).
+pub const INTERVAL_15M: i64 = 900;
+/// Bar interval in seconds: 1 hour (live signal, alerts and backtest).
+pub const INTERVAL_1H: i64 = 3_600;
+/// Bar interval in seconds: 1 day (long charts).
+pub const INTERVAL_1D: i64 = 86_400;
+
+/// One price bar stored in SQLite and used by charts, indicators and the backtest.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Bar {
+    /// Uppercase asset key.
+    pub asset: String,
+    /// Bar length in seconds (900, 3600 or 86400).
+    pub interval_seconds: i64,
+    /// Bar open time (Unix seconds, UTC).
+    pub ts: i64,
+    /// Open price; `None` for close-only crypto/snapshot bars.
+    pub open: Option<f64>,
+    /// High price; `None` for close-only crypto/snapshot bars.
+    pub high: Option<f64>,
+    /// Low price; `None` for close-only crypto/snapshot bars.
+    pub low: Option<f64>,
+    /// Raw traded close.
+    pub close: f64,
+    /// Split-adjusted close (equal to `close` for crypto).
+    pub adj_close: f64,
+    /// Volume when reported.
+    pub volume: Option<f64>,
+    /// ISO currency code reported by the provider.
+    pub currency: String,
+    /// Provider source (`coingecko`, `yahoo`, ...).
+    pub source: String,
+}
+
 /// Freshness of the data shown in the UI.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
