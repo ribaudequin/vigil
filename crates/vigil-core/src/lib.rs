@@ -1,10 +1,19 @@
 //! Vigil domain types and pure helpers. No network, files, clock or threads.
 
+pub mod analysis;
 pub mod config;
+pub mod market;
+pub mod risk;
 
 use serde::{Deserialize, Serialize};
 
+pub use analysis::{
+    AtrResult, Bollinger, Candle, CompositeSignal, FactorKey, FactorState, IndicatorSet,
+    MacdResult, SignalFactor, SignalLabel,
+};
 pub use config::{Config, ValidationIssue};
+pub use market::{Market, MarketState};
+pub use risk::RiskContext;
 
 /// Application identifier used for folders, settings and the window.
 pub const APP_ID: &str = "vigil";

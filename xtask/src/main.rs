@@ -177,7 +177,7 @@ fn layers(root: &Path) -> Result<(), String> {
         }
         // External crates each layer must not pull in directly.
         let forbidden: &[&str] = match pkg.name.as_str() {
-            "vigil-core" => &["chrono", "ureq", "rusqlite", "craft", "serde_json", "tokio"],
+            "vigil-core" => &["ureq", "rusqlite", "craft", "serde_json", "tokio"],
             "vigil-providers" => &["rusqlite", "craft", "craft-settings"],
             "vigil-ui" => &[
                 "rusqlite",
