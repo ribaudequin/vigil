@@ -199,11 +199,14 @@ mod tests {
         );
         assert_eq!(paths.config_dir, None);
         assert_eq!(paths.log_dir, None);
-        // Data still resolves from the platform default.
-        assert_eq!(
-            paths.data_dir,
-            Some(PathBuf::from("/home/tester/.local/share/vigil"))
-        );
+        // Data still resolves from the platform default (Linux/XDG assertion; other platforms
+        // read LOCALAPPDATA or HOME instead).
+        if !cfg!(any(target_os = "windows", target_os = "macos")) {
+            assert_eq!(
+                paths.data_dir,
+                Some(PathBuf::from("/home/tester/.local/share/vigil"))
+            );
+        }
     }
 
     #[test]

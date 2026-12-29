@@ -171,7 +171,7 @@ jobs:
       - name: Smoke test AppImage and backtest dispatch
         run: |
           set -euo pipefail
-          APPIMAGE="$(ls dist/linux/vigil-*_linux-x86_64.AppImage)"
+          APPIMAGE="$(ls dist/linux/vigil-*-linux-x86_64.AppImage)"
           chmod +x "$APPIMAGE"
           "$APPIMAGE" --appimage-extract-and-run --version
           "$APPIMAGE" --appimage-extract-and-run backtest --version
@@ -273,4 +273,4 @@ jobs:
           test -f "$APP/Contents/Resources/icons/tray/color/icon-24.png"
           test -f "$APP/Contents/Resources/icons/mono/black/icon-32.png"
           test -f "$APP/Contents/Resources/icons/mono/white/icon-32.png"
-          ls dist/macos/vigil-*_macos-arm64.dmg
+          ls dist/macos/vigil-*-macos-arm64.dmg

@@ -76,7 +76,8 @@ if command -v appimagetool >/dev/null 2>&1 || [[ -n "${APPIMAGETOOL:-}" ]]; then
   TOOL="${APPIMAGETOOL:-appimagetool}"
   echo "==> Building AppImage with $TOOL"
   APPIMAGE_FILE="$DIST/vigil-${VERSION}-linux-x86_64.AppImage"
-  ARCH=x86_64 "$TOOL" --appimage-extract-and-run "$APPDIR" "$APPIMAGE_FILE" || ARCH=x86_64 "$TOOL" "$APPDIR" "$APPIMAGE_FILE"
+  # The tool may be a plain extracted AppRun or an AppImage without FUSE support.
+  ARCH=x86_64 "$TOOL" "$APPDIR" "$APPIMAGE_FILE" || ARCH=x86_64 "$TOOL" --appimage-extract-and-run "$APPDIR" "$APPIMAGE_FILE"
   echo "AppImage: $APPIMAGE_FILE"
 else
   echo "appimagetool not found; AppDir and .deb built (set APPIMAGETOOL=/path/to/appimagetool to build the AppImage)"
