@@ -108,11 +108,11 @@ pub struct Bar {
     pub interval_seconds: i64,
     /// Bar open time (Unix seconds, UTC).
     pub ts: i64,
-    /// Open price; `None` for close-only crypto/snapshot bars.
+    /// Open price, split-adjusted for stock bars; `None` for close-only crypto/snapshot bars.
     pub open: Option<f64>,
-    /// High price; `None` for close-only crypto/snapshot bars.
+    /// High price, split-adjusted for stock bars; `None` for close-only crypto/snapshot bars.
     pub high: Option<f64>,
-    /// Low price; `None` for close-only crypto/snapshot bars.
+    /// Low price, split-adjusted for stock bars; `None` for close-only crypto/snapshot bars.
     pub low: Option<f64>,
     /// Raw traded close.
     pub close: f64,

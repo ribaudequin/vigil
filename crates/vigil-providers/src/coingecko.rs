@@ -5,26 +5,10 @@ use std::time::Duration;
 use serde::Deserialize;
 use vigil_core::{Asset, AssetKind, Quote};
 
+use crate::FetchError;
+
 /// CoinGecko public API base URL.
 const DEFAULT_BASE: &str = "https://api.coingecko.com/api/v3";
-
-/// A failed provider fetch.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FetchError {
-    /// HTTP status when the server answered.
-    pub status: Option<u16>,
-    /// Server requested retry delay in seconds (only for 429).
-    pub retry_after_secs: Option<u64>,
-    /// Safe diagnostic message (never contains request headers or API keys).
-    pub message: String,
-}
-
-impl FetchError {
-    /// Whether this failure came from rate limiting.
-    pub fn is_rate_limited(&self) -> bool {
-        self.status == Some(429)
-    }
-}
 
 /// Result of one batched crypto refresh.
 #[derive(Clone, Debug, Default)]
