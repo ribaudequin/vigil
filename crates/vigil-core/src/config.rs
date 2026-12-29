@@ -82,7 +82,7 @@ impl Config {
                 symbol: s.symbol.clone(),
                 name: s.name.clone(),
                 kind: AssetKind::Psi20,
-                provider_id: s.symbol.clone(),
+                provider_id: lisbon_provider_id(s),
             });
         }
         out
@@ -192,6 +192,19 @@ impl Config {
         }
         issues
     }
+}
+
+/// Yahoo ticker for a PSI-20 stock: always the Euronext Lisbon symbol with `.LS`.
+///
+/// Older configs stored the Yahoo ticker in `key` and the short display ticker in
+/// `symbol`; accept both layouts and fall back to adding the suffix.
+fn lisbon_provider_id(item: &StockItem) -> String {
+    for ticker in [&item.symbol, &item.key] {
+        if ticker.to_ascii_uppercase().ends_with(".LS") {
+            return ticker.clone();
+        }
+    }
+    format!("{}.LS", item.symbol)
 }
 
 fn issue(field: &str, message: &str) -> ValidationIssue {
@@ -408,6 +421,41 @@ mod tests {
         );
         assert_eq!(watchlist[0].key, "BTC");
         assert_eq!(watchlist[0].provider_id, "bitcoin");
+    }
+
+    #[test]
+    fn psi20_watchlist_uses_yahoo_lisbon_tickers() {
+        let watchlist = Config::default().watchlist();
+        let psi20: Vec<_> = watchlist
+            .iter()
+            .filter(|a| a.kind == AssetKind::Psi20)
+            .collect();
+        assert_eq!(
+            psi20
+                .iter()
+                .map(|a| a.provider_id.as_str())
+                .collect::<Vec<_>>(),
+            ["CTT.LS", "GALP.LS", "PHR.LS", "RENE.LS", "EDP.LS"]
+        );
+        assert_eq!(psi20[0].symbol, "CTT");
+
+        let mut config = Config::default();
+        config.psi20[0].key = "CTT".to_owned();
+        config.psi20[0].symbol = "ctt.ls".to_owned();
+        let watchlist = config.watchlist();
+        let ct = watchlist
+            .iter()
+            .find(|a| a.key == "CTT")
+            .expect("CTT in watchlist");
+        assert_eq!(ct.provider_id, "ctt.ls");
+
+        config.psi20[0].symbol = "CTT".to_owned();
+        let watchlist = config.watchlist();
+        let ct = watchlist
+            .iter()
+            .find(|a| a.key == "CTT")
+            .expect("CTT in watchlist");
+        assert_eq!(ct.provider_id, "CTT.LS");
     }
 
     #[test]
