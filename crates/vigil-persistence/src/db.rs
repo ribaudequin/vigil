@@ -8,7 +8,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use vigil_core::{Bar, INTERVAL_1H, Quote, normalize_key};
 
 /// Current database schema version.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// Bar retention: 400 days.
 pub const BAR_RETENTION_SECONDS: i64 = 400 * 86_400;
@@ -45,6 +45,27 @@ const SCHEMA_V1: &str = "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, 
          asset TEXT NOT NULL, kind TEXT NOT NULL, active INTEGER NOT NULL, last_fired_at INTEGER,
          PRIMARY KEY (asset, kind)
      );";
+
+/// Schema step 2: indexes for alert history and snapshot lookups.
+const SCHEMA_V2: &str = "CREATE INDEX IF NOT EXISTS idx_alerts_ts ON alerts(ts);
+     CREATE INDEX IF NOT EXISTS idx_snapshots_ts ON snapshots(ts);";
+
+/// One alert history row as stored; the UI localizes from the kind and values.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredAlert {
+    /// Uppercase asset key at firing time.
+    pub asset: String,
+    /// Stored rule key (`price_above`, ...).
+    pub kind: String,
+    /// Observed value.
+    pub value: Option<f64>,
+    /// Threshold at firing time.
+    pub threshold_value: Option<f64>,
+    /// Fired-language message used as fallback.
+    pub message: String,
+    /// Firing time (Unix seconds).
+    pub ts: i64,
+}
 
 /// SQLite errors with context.
 #[derive(Debug, thiserror::Error)]
@@ -138,8 +159,10 @@ impl Store {
         if version < 1 {
             tx.execute_batch(SCHEMA_V1)?;
         }
-        // Future schema versions add their stepwise migration here:
-        // if version < 2 { tx.execute_batch(SCHEMA_V2)?; }
+        if version < 2 {
+            tx.execute_batch(SCHEMA_V2)?;
+        }
+        // Future schema versions add their stepwise migration here.
         if version < SCHEMA_VERSION {
             Self::record_version(&tx, SCHEMA_VERSION)?;
         }
@@ -388,10 +411,11 @@ impl Store {
         Ok(removed)
     }
 
-    /// Remove cached quotes and snapshots for assets absent from `watchlist`.
+    /// Remove cached quotes, snapshots and alert state for assets absent from
+    /// `watchlist`.
     ///
-    /// Keys are normalized to uppercase. Historical bars and alert history/state
-    /// stay in the database.
+    /// Keys are normalized to uppercase. Historical bars and alert history stay
+    /// in the database; removed assets keep their stored uppercased key in history.
     pub fn remove_assets_not_in_watchlist(
         &mut self,
         watchlist: &[String],
@@ -400,8 +424,11 @@ impl Store {
         let tx = self.conn.transaction()?;
         let mut stale = Vec::new();
         {
-            let mut stmt =
-                tx.prepare("SELECT asset FROM latest_quotes UNION SELECT asset FROM snapshots")?;
+            let mut stmt = tx.prepare(
+                "SELECT asset FROM latest_quotes
+                 UNION SELECT asset FROM snapshots
+                 UNION SELECT asset FROM alert_state",
+            )?;
             let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
             for row in rows {
                 let asset = row?;
@@ -413,9 +440,135 @@ impl Store {
         for asset in &stale {
             tx.execute("DELETE FROM latest_quotes WHERE asset = ?1", params![asset])?;
             tx.execute("DELETE FROM snapshots WHERE asset = ?1", params![asset])?;
+            tx.execute("DELETE FROM alert_state WHERE asset = ?1", params![asset])?;
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Insert or replace the snapshot of one asset at `ts`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_snapshot(
+        &mut self,
+        asset: &str,
+        ts: i64,
+        signal: &str,
+        score: i64,
+        close: f64,
+        rsi: Option<f64>,
+        ema_gap: Option<f64>,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO snapshots (asset, ts, signal, score, close, rsi, ema_gap)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(asset, ts) DO UPDATE SET
+                 signal = excluded.signal, score = excluded.score, close = excluded.close,
+                 rsi = excluded.rsi, ema_gap = excluded.ema_gap",
+            params![asset, ts, signal, score, close, rsi, ema_gap],
+        )?;
+        Ok(())
+    }
+
+    /// Timestamp of the newest snapshot for `asset`, if any.
+    pub fn latest_snapshot_ts(&self, asset: &str) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT MAX(ts) FROM snapshots WHERE asset = ?1",
+                params![asset],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// Load all stored alert states for one asset as `(kind, active, last_fired_at)`.
+    pub fn load_alert_state(
+        &self,
+        asset: &str,
+    ) -> Result<Vec<(String, bool, Option<i64>)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT kind, active, last_fired_at FROM alert_state WHERE asset = ?1 ORDER BY kind",
+        )?;
+        let rows = stmt.query_map(params![asset], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)? != 0,
+                row.get::<_, Option<i64>>(2)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Insert or replace one alert state row.
+    pub fn save_alert_state(
+        &mut self,
+        asset: &str,
+        kind: &str,
+        active: bool,
+        last_fired_at: Option<i64>,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO alert_state (asset, kind, active, last_fired_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(asset, kind) DO UPDATE SET
+                 active = excluded.active, last_fired_at = excluded.last_fired_at",
+            params![asset, kind, i64::from(active), last_fired_at],
+        )?;
+        Ok(())
+    }
+
+    /// Store fired alert events in one transaction.
+    pub fn insert_alerts(
+        &mut self,
+        events: &[vigil_core::alerts::AlertEvent],
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO alerts (asset, kind, value, threshold_value, message, ts)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for event in events {
+                stmt.execute(params![
+                    event.asset,
+                    event.rule.as_str(),
+                    event.value,
+                    event.threshold,
+                    event.message,
+                    event.fired_at,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Load alert history, newest first, capped at `limit` rows.
+    pub fn load_alert_history(&self, limit: usize) -> Result<Vec<StoredAlert>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT asset, kind, value, threshold_value, message, ts
+             FROM alerts ORDER BY ts DESC, id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            Ok(StoredAlert {
+                asset: row.get(0)?,
+                kind: row.get(1)?,
+                value: row.get(2)?,
+                threshold_value: row.get(3)?,
+                message: row.get(4)?,
+                ts: row.get(5)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     /// Read one metadata value from `meta`.
@@ -838,7 +991,7 @@ mod tests {
     }
 
     #[test]
-    fn remove_assets_not_in_watchlist_prunes_quotes_and_snapshots_only() {
+    fn remove_assets_not_in_watchlist_prunes_cache_snapshots_and_state_keeps_history() {
         let mut store = Store::open_in_memory().expect("open");
         store
             .save_quotes(&[quote("BTC"), quote("OLD")], 1_000)
@@ -899,7 +1052,15 @@ mod tests {
                 &store.conn,
                 "SELECT COUNT(*) FROM alert_state WHERE asset = 'OLD'"
             ),
-            1
+            0
+        );
+        assert_eq!(
+            count(
+                &store.conn,
+                "SELECT COUNT(*) FROM alerts WHERE asset = 'OLD'"
+            ),
+            1,
+            "history keeps the removed asset's stored key"
         );
 
         // An empty watchlist removes the remaining cache but keeps bars.
@@ -1085,6 +1246,118 @@ mod tests {
         assert_eq!(snapshot_assets, vec!["NEW_SNAPSHOT".to_owned()]);
         assert_eq!(count(&store.conn, "SELECT COUNT(*) FROM alerts"), 1);
         assert_eq!(count(&store.conn, "SELECT COUNT(*) FROM alert_state"), 1);
+    }
+
+    #[test]
+    fn alert_state_history_and_snapshots_roundtrip() {
+        use vigil_core::alerts::{AlertEvent, AlertRule};
+        let mut store = Store::open_in_memory().expect("open");
+        store
+            .save_alert_state("BTC", "price_above", true, Some(1_000))
+            .expect("state");
+        store
+            .save_alert_state("BTC", "price_above", false, Some(2_000))
+            .expect("state update");
+        store
+            .save_alert_state("BTC", "rsi_high", true, None)
+            .expect("state 2");
+        let state = store.load_alert_state("BTC").expect("load state");
+        assert_eq!(
+            state,
+            vec![
+                ("price_above".to_owned(), false, Some(2_000)),
+                ("rsi_high".to_owned(), true, None),
+            ]
+        );
+        assert!(store.load_alert_state("ETH").expect("empty").is_empty());
+
+        store
+            .insert_alerts(&[
+                AlertEvent {
+                    asset: "BTC".to_owned(),
+                    rule: AlertRule::PriceAbove,
+                    value: Some(101.0),
+                    threshold: 100.0,
+                    fired_at: 1_500,
+                    message: "BTC price 101.00 rose above 100.00".to_owned(),
+                },
+                AlertEvent {
+                    asset: "AAPL".to_owned(),
+                    rule: AlertRule::RsiLow,
+                    value: Some(25.0),
+                    threshold: 30.0,
+                    fired_at: 1_400,
+                    message: "AAPL RSI 25.0 dropped to 30.0".to_owned(),
+                },
+            ])
+            .expect("insert alerts");
+        let history = store.load_alert_history(50).expect("history");
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].asset, "BTC");
+        assert_eq!(history[0].kind, "price_above");
+        assert_eq!(history[0].value, Some(101.0));
+        assert_eq!(history[0].threshold_value, Some(100.0));
+        assert_eq!(history[0].ts, 1_500);
+        assert_eq!(history[1].asset, "AAPL");
+        let limited = store.load_alert_history(1).expect("limit");
+        assert_eq!(limited.len(), 1);
+        assert_eq!(limited[0].asset, "BTC");
+
+        assert_eq!(store.latest_snapshot_ts("BTC").expect("none"), None);
+        store
+            .save_snapshot("BTC", 1_000, "BUY", 2, 100.0, Some(55.0), Some(0.1))
+            .expect("snap");
+        store
+            .save_snapshot("BTC", 2_000, "HOLD", 0, 101.0, None, None)
+            .expect("snap 2");
+        assert_eq!(
+            store.latest_snapshot_ts("BTC").expect("latest"),
+            Some(2_000)
+        );
+        assert_eq!(store.latest_snapshot_ts("ETH").expect("none"), None);
+    }
+
+    #[test]
+    fn migration_from_v1_adds_indexes_and_keeps_data() {
+        let db = TempDb::new("migrate-v1");
+        {
+            let conn = Connection::open(&db.path).expect("raw open");
+            conn.execute_batch(SCHEMA_V1).expect("v1 schema");
+            conn.execute_batch(
+                "INSERT INTO meta (key, value) VALUES ('schema_version', '1');
+                 INSERT INTO latest_quotes (
+                     asset, source, symbol, name, currency, price, change_24h, change_percent_24h,
+                     quote_ts, delay_minutes, volume, day_high, day_low, sparkline_json,
+                     sparkline_fetched_at, saved_at
+                 ) VALUES ('BTC', 'coingecko', 'BTC', 'Bitcoin', 'EUR', 100.0, NULL, NULL,
+                     1000, 0, NULL, NULL, NULL, '[]', NULL, 1000);
+                 INSERT INTO alerts (asset, kind, value, threshold_value, message, ts)
+                 VALUES ('BTC', 'price_above', 101.0, 100.0, 'm', 1000);
+                 INSERT INTO alert_state (asset, kind, active, last_fired_at)
+                 VALUES ('BTC', 'price_above', 1, 1000);
+                 INSERT INTO snapshots (asset, ts, signal, score, close, rsi, ema_gap)
+                 VALUES ('BTC', 1000, 'HOLD', 0, 100.0, NULL, NULL);",
+            )
+            .expect("seed v1");
+        }
+        let store = Store::open(&db.path).expect("migrate");
+        assert_eq!(store.schema_version().expect("version"), 2);
+        assert_eq!(store.load_quotes().expect("quotes").len(), 1);
+        assert_eq!(store.load_alert_state("BTC").expect("state").len(), 1);
+        assert_eq!(store.load_alert_history(50).expect("history").len(), 1);
+        assert_eq!(store.latest_snapshot_ts("BTC").expect("snap"), Some(1_000));
+        let conn = Connection::open(&db.path).expect("raw reopen");
+        let indexes: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%' ORDER BY name")
+            .expect("prepare")
+            .query_map([], |row| row.get(0))
+            .expect("query")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("collect");
+        assert_eq!(
+            indexes,
+            vec!["idx_alerts_ts".to_owned(), "idx_snapshots_ts".to_owned()]
+        );
     }
 
     #[test]

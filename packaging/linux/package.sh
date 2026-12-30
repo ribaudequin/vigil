@@ -99,7 +99,7 @@ import sys
 conn = sqlite3.connect(sys.argv[1])
 conn.executescript("""
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-INSERT INTO meta(key, value) VALUES('schema_version', '1');
+INSERT INTO meta(key, value) VALUES('schema_version', '2');
 CREATE TABLE bars (
   asset TEXT NOT NULL, interval_seconds INTEGER NOT NULL, ts INTEGER NOT NULL,
   open REAL, high REAL, low REAL, close REAL NOT NULL, adj_close REAL NOT NULL,
