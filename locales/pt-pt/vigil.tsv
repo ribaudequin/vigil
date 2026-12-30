@@ -34,7 +34,7 @@
 	Waiting for the first refresh.	A aguardar a primeira atualização.
 	No cached data. Check the connection and refresh.	Sem dados em cache. Verifique a ligação e atualize.
 	Showing cached data; the last refresh failed.	A mostrar dados em cache; a última atualização falhou.
-	Data provided by CoinGecko	Dados fornecidos pela CoinGecko
+	Data: CoinGecko · Yahoo Finance	Dados: CoinGecko · Yahoo Finance
 	Last update:	Última atualização:
 	Watchlist	A lista
 	R Refresh · C Layout · 1–5 Screens	R Atualizar · C Disposição · 1–5 Ecrãs
@@ -94,14 +94,13 @@
 	Configuration is read from config.toml. Edit it and reload.	A configuração é lida de config.toml. Edite o ficheiro e recarregue.
 	Configuration problems	Problemas de configuração
 	Configuration could not be loaded; using the last valid configuration.	A configuração não pôde ser carregada; a usar a última configuração válida.
-	Phase 4 · Foundation	Fase 4 · Fundação
 	About Vigil	Acerca do Vigil
 	Local-first market watch for crypto and stocks.	Observatório de mercado local para cripto e ações.
 	Version	Versão
 	Stack	Base tecnológica
 	Rust · egui via Craft · SQLite	Rust · egui via Craft · SQLite
 	Data sources	Fontes de dados
-	CoinGecko (crypto, keyless). Stock providers arrive in Phase 5.	CoinGecko (cripto, sem chave). Fornecedores de ações chegam na Fase 5.
+	CoinGecko (crypto, keyless) and Yahoo Finance (stocks).	CoinGecko (cripto, sem chave) e Yahoo Finance (ações).
 	License	Licença
 	MIT	MIT
 	© 2026 Marcelo Salvador	© 2026 Marcelo Salvador

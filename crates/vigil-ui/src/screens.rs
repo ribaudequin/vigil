@@ -236,8 +236,8 @@ pub fn show(ui: &mut Ui, state: &mut UiState, view: &ViewModel<'_>) -> UiAction 
         state.selected_asset = None;
     }
 
-    // Keyboard shortcuts, ignored while a widget wants text input.
-    if !ui.ctx().egui_wants_keyboard_input() {
+    // Keyboard shortcuts, ignored while a text field has focus.
+    if !ui.ctx().text_edit_focused() {
         let (refresh, layout, screen_key) = ui.ctx().input(|i| {
             let refresh = i.key_pressed(egui::Key::R)
                 && !i.modifiers.ctrl
@@ -273,7 +273,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, view: &ViewModel<'_>) -> UiAction 
         }
     }
 
-    sidebar(ui, &p, state, lang);
+    sidebar(ui, &p, state, lang, view.version);
     header(ui, &p, state, lang, view, &mut action);
     status_bar(ui, &p, lang, view);
 
@@ -294,7 +294,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, view: &ViewModel<'_>) -> UiAction 
     action
 }
 
-fn sidebar(ui: &mut Ui, p: &Palette, state: &mut UiState, lang: Lang) {
+fn sidebar(ui: &mut Ui, p: &Palette, state: &mut UiState, lang: Lang, version: &str) {
     egui::Panel::left("vigil-nav")
         .resizable(false)
         .exact_size(216.0)
@@ -327,7 +327,7 @@ fn sidebar(ui: &mut Ui, p: &Palette, state: &mut UiState, lang: Lang) {
             }
             ui.add_space(24.0);
             ui.label(
-                RichText::new(tr(lang, "Phase 4 · Foundation"))
+                RichText::new(format!("VIGIL v{version}"))
                     .size(11.0)
                     .color(p.text_faint),
             );
@@ -344,6 +344,9 @@ fn nav_button(ui: &mut Ui, p: &Palette, label: &str, selected: bool) -> bool {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 38.0), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
+    });
     let fill = if selected {
         p.accent.gamma_multiply(0.16)
     } else if response.hovered() {
@@ -364,6 +367,14 @@ fn nav_button(ui: &mut Ui, p: &Palette, label: &str, selected: bool) -> bool {
             rect,
             CornerRadius::same(8),
             Stroke::new(1.0, border),
+            StrokeKind::Inside,
+        );
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(8),
+            Stroke::new(2.0, p.accent),
             StrokeKind::Inside,
         );
     }
@@ -465,7 +476,7 @@ fn status_bar(ui: &mut Ui, p: &Palette, lang: Lang, view: &ViewModel<'_>) {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(tr(lang, "Data provided by CoinGecko"))
+                    RichText::new(tr(lang, "Data: CoinGecko · Yahoo Finance"))
                         .size(10.5)
                         .color(p.text_faint),
                 );
@@ -1574,7 +1585,7 @@ fn about(ui: &mut Ui, p: &Palette, view: &ViewModel<'_>, lang: Lang) {
                     "Data sources",
                     tr(
                         lang,
-                        "CoinGecko (crypto, keyless). Stock providers arrive in Phase 5.",
+                        "CoinGecko (crypto, keyless) and Yahoo Finance (stocks).",
                     ),
                 );
                 about_row(ui, p, lang, "License", tr(lang, "MIT"));
@@ -1658,11 +1669,21 @@ mod tests {
     fn render(state: &mut UiState, view: &ViewModel<'_>) -> Vec<String> {
         let ctx = egui::Context::default();
         crate::theme::apply_theme(&ctx);
+        run_frame(&ctx, state, view, Vec::new())
+    }
+
+    fn run_frame(
+        ctx: &egui::Context,
+        state: &mut UiState,
+        view: &ViewModel<'_>,
+        events: Vec<egui::Event>,
+    ) -> Vec<String> {
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
                 egui::vec2(1280.0, 2600.0),
             )),
+            events,
             ..Default::default()
         };
         let mut output = ctx.run_ui(raw, |ui| {
@@ -1674,6 +1695,16 @@ mod tests {
             collect_shape(&clipped.shape, &mut texts);
         }
         texts
+    }
+
+    fn key_event(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
     }
 
     fn detail_view<'a>(
@@ -1768,5 +1799,47 @@ mod tests {
             "{joined}"
         );
         assert!(joined.contains("Not enough bars yet."), "{joined}");
+    }
+
+    #[test]
+    fn sidebar_label_shows_version_and_about_names_both_providers() {
+        let config = Config::default();
+        let watchlist = config.watchlist();
+        let mut state = UiState::from_parts("about", "cards", "en", "en", None);
+        let texts = render(&mut state, &detail_view(&config, &watchlist, None));
+        let joined = texts.join("\n");
+        assert!(joined.contains("VIGIL v0.1.0"), "{joined}");
+        assert!(!joined.contains("Phase 4"), "{joined}");
+        assert!(
+            joined.contains("Data: CoinGecko · Yahoo Finance"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("CoinGecko (crypto, keyless) and Yahoo Finance (stocks)."),
+            "{joined}"
+        );
+        assert!(!joined.contains("arrive in Phase 5"), "{joined}");
+    }
+
+    #[test]
+    fn sidebar_buttons_take_keyboard_focus_and_activate() {
+        let config = Config::default();
+        let watchlist = config.watchlist();
+        let view = detail_view(&config, &watchlist, None);
+        let mut state = UiState::from_parts("about", "cards", "en", "en", None);
+        // One context keeps focus memory across frames.
+        let ctx = egui::Context::default();
+        crate::theme::apply_theme(&ctx);
+        // Tab focuses the first sidebar entry (Dashboard); Enter activates it.
+        run_frame(&ctx, &mut state, &view, vec![key_event(egui::Key::Tab)]);
+        run_frame(&ctx, &mut state, &view, vec![key_event(egui::Key::Enter)]);
+        assert_eq!(state.screen, Screen::Dashboard);
+        // Tab moves to Detail; Space also activates a focused entry.
+        run_frame(&ctx, &mut state, &view, vec![key_event(egui::Key::Tab)]);
+        run_frame(&ctx, &mut state, &view, vec![key_event(egui::Key::Space)]);
+        assert_eq!(state.screen, Screen::Detail);
+        // The 1–5 shortcuts keep working.
+        run_frame(&ctx, &mut state, &view, vec![key_event(egui::Key::Num3)]);
+        assert_eq!(state.screen, Screen::Alerts);
     }
 }

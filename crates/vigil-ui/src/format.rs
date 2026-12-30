@@ -28,7 +28,7 @@ pub fn percent_plain(value: f64, lang: Lang) -> String {
     format!("{value:.1}").replace('.', sep)
 }
 
-/// Compact volume, for example `42,00 B USD`.
+/// Compact volume, for example `42,00B` (PT-PT) or `42.00B` (EN).
 pub fn volume(value: Option<f64>, lang: Lang) -> String {
     let Some(value) = value.filter(|v| v.is_finite()) else {
         return "—".to_owned();
