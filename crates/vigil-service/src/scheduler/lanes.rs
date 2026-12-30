@@ -320,11 +320,7 @@ impl<P: Provider> CryptoLane<P> {
                             self.alerts.evaluate_quote(&mut store, quote, now);
                         }
                     }
-                    let alert_events = self.alerts.finish_cycle();
                     emit(&self.events, Event::Quotes(outcome.quotes));
-                    if !alert_events.is_empty() {
-                        emit(&self.events, Event::Alerts(alert_events));
-                    }
                 }
             }
             Err(err) => {
@@ -334,6 +330,12 @@ impl<P: Provider> CryptoLane<P> {
             }
         }
         emit(&self.events, Event::RefreshFinished);
+        // Flush once per crypto cycle, including empty or failed cycles so a
+        // pending notification retry still runs.
+        let alert_events = self.alerts.finish_cycle();
+        if !alert_events.is_empty() {
+            emit(&self.events, Event::Alerts(alert_events));
+        }
         let jitter = self.rng.range(self.config.jitter_secs);
         self.next_at = now
             .saturating_add(self.config.refresh_secs)

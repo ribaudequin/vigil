@@ -280,57 +280,31 @@ pub fn evaluate(
             continue;
         };
         let previous = prior_state(rule);
-        if baseline {
-            out.push(RuleOutcome {
-                rule,
-                state: Some(RuleState {
-                    active: active_now,
-                    last_fired_at: previous.last_fired_at,
-                }),
-                event: None,
-            });
-            continue;
-        }
-        if !active_now {
-            out.push(RuleOutcome {
-                rule,
-                state: Some(RuleState {
-                    active: false,
-                    last_fired_at: previous.last_fired_at,
-                }),
-                event: None,
-            });
-            continue;
-        }
-        let cooldown_ok = previous
+        let cooldown_over = previous
             .last_fired_at
             .is_none_or(|last| now.saturating_sub(last) >= settings.cooldown_seconds());
-        if !previous.active && cooldown_ok {
-            out.push(RuleOutcome {
-                rule,
-                state: Some(RuleState {
-                    active: true,
-                    last_fired_at: Some(now),
-                }),
-                event: Some(AlertEvent {
-                    asset: asset.to_owned(),
-                    rule,
-                    value: Some(value),
-                    threshold,
-                    fired_at: now,
-                    message: message(asset, rule, value, threshold),
-                }),
-            });
-        } else {
-            out.push(RuleOutcome {
-                rule,
-                state: Some(RuleState {
-                    active: true,
-                    last_fired_at: previous.last_fired_at,
-                }),
-                event: None,
-            });
-        }
+        let fire = !baseline && active_now && !previous.active && cooldown_over;
+        let state = RuleState {
+            active: active_now,
+            last_fired_at: if fire {
+                Some(now)
+            } else {
+                previous.last_fired_at
+            },
+        };
+        let event = fire.then(|| AlertEvent {
+            asset: asset.to_owned(),
+            rule,
+            value: Some(value),
+            threshold,
+            fired_at: now,
+            message: message(asset, rule, value, threshold),
+        });
+        out.push(RuleOutcome {
+            rule,
+            state: Some(state),
+            event,
+        });
     }
     out
 }

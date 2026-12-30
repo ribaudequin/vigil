@@ -304,7 +304,7 @@ impl<P: Provider> StockLane<P> {
             }
         }
         if self.queue.is_empty() {
-            self.schedule_next_cycle(now);
+            self.finish_cycle(now);
         } else {
             self.cycle_started_at = Some(now);
             emit(&self.events, Event::RefreshStarted);
@@ -317,10 +317,12 @@ impl<P: Provider> StockLane<P> {
         self.schedule_next_cycle(now);
         if was_active {
             emit(&self.events, Event::RefreshFinished);
-            let alert_events = self.alerts.finish_cycle();
-            if !alert_events.is_empty() {
-                emit(&self.events, Event::Alerts(alert_events));
-            }
+        }
+        // Flush once per stock cycle, even when no symbol was fetched, so a
+        // pending notification retry still runs.
+        let alert_events = self.alerts.finish_cycle();
+        if !alert_events.is_empty() {
+            emit(&self.events, Event::Alerts(alert_events));
         }
     }
 

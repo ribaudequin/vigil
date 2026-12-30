@@ -427,15 +427,24 @@ impl VigilApp {
                     self.update_rx = None;
                     self.status_message = Some(
                         match update::check_version(env!("CARGO_PKG_VERSION"), &tag) {
-                            Ok(Some(tag)) => format!("Update available: {tag}"),
-                            Ok(None) => "Up to date".to_owned(),
-                            Err(err) => format!("Update check failed: {err}"),
+                            Ok(Some(tag)) => format!(
+                                "{}: {tag}",
+                                vigil_ui::i18n::tr(self.ui.lang, "Update available")
+                            ),
+                            Ok(None) => vigil_ui::i18n::tr(self.ui.lang, "Up to date").to_owned(),
+                            Err(err) => format!(
+                                "{}: {err}",
+                                vigil_ui::i18n::tr(self.ui.lang, "Update check failed")
+                            ),
                         },
                     );
                 }
                 Ok(Err(err)) => {
                     self.update_rx = None;
-                    self.status_message = Some(format!("Update check failed: {err}"));
+                    self.status_message = Some(format!(
+                        "{}: {err}",
+                        vigil_ui::i18n::tr(self.ui.lang, "Update check failed")
+                    ));
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => self.update_rx = None,
@@ -473,8 +482,11 @@ impl VigilApp {
             }
             UiAction::TestNotification => {
                 self.status_message = Some(match self.notifier.notify("Vigil test notification") {
-                    Ok(()) => "Test notification sent".to_owned(),
-                    Err(err) => format!("Notification test failed: {err}"),
+                    Ok(()) => vigil_ui::i18n::tr(self.ui.lang, "Test notification sent").to_owned(),
+                    Err(err) => format!(
+                        "{}: {err}",
+                        vigil_ui::i18n::tr(self.ui.lang, "Notification test failed")
+                    ),
                 });
             }
             UiAction::CheckForUpdates => {
@@ -484,7 +496,8 @@ impl VigilApp {
                         let _ = tx.send(update::fetch_latest());
                     });
                     self.update_rx = Some(rx);
-                    self.status_message = Some("Checking for updates…".to_owned());
+                    self.status_message =
+                        Some(vigil_ui::i18n::tr(self.ui.lang, "Checking for updates…").to_owned());
                 }
             }
         }

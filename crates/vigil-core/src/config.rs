@@ -224,6 +224,21 @@ impl Config {
                 issues.push(issue("alerts", "RSI thresholds must be between 0 and 100"));
             }
         }
+        // Shared and kind overrides can combine into an invalid pair even when
+        // each layer looks valid alone; check the effective pair per kind.
+        for (name, list, default_high, default_low) in [
+            ("alerts.crypto", &self.alerts.crypto, 80.0, 20.0),
+            ("alerts.stock", &self.alerts.stock, 70.0, 30.0),
+        ] {
+            let high = list
+                .rsi_high
+                .or(self.alerts.rsi_high)
+                .unwrap_or(default_high);
+            let low = list.rsi_low.or(self.alerts.rsi_low).unwrap_or(default_low);
+            if high <= low {
+                issues.push(issue(name, "rsi_high must be greater than rsi_low"));
+            }
+        }
         issues
     }
 }
@@ -540,6 +555,22 @@ mod tests {
 
         config.crypto[0].id = "bit-coin".to_owned();
         assert!(config.validate().is_empty());
+    }
+
+    #[test]
+    fn merged_shared_and_kind_rsi_thresholds_must_be_valid() {
+        let mut config = Config::default();
+        config.alerts.rsi_high = Some(80.0);
+        config.alerts.crypto.rsi_low = Some(90.0);
+        let fields: Vec<String> = config.validate().into_iter().map(|i| i.field).collect();
+        assert!(fields.iter().any(|f| f == "alerts.crypto"), "{fields:?}");
+        // The stock kind keeps its own default pair and stays valid.
+        assert!(!fields.iter().any(|f| f == "alerts.stock"), "{fields:?}");
+
+        config.alerts.crypto.rsi_low = Some(20.0);
+        config.alerts.stock.rsi_high = Some(25.0);
+        let fields: Vec<String> = config.validate().into_iter().map(|i| i.field).collect();
+        assert!(fields.iter().any(|f| f == "alerts.stock"), "{fields:?}");
     }
 
     #[test]

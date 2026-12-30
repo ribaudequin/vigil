@@ -1539,13 +1539,13 @@ fn settings(
                 .color(p.text),
         );
         ui.add_space(6.0);
-        let enabled = view.config.general.notifications;
+        let mut enabled = view.config.general.notifications;
         let label = tr(lang, "Enable system notifications");
         if ui
-            .checkbox(&mut { enabled }, RichText::new(label).color(p.text))
+            .checkbox(&mut enabled, RichText::new(label).color(p.text))
             .clicked()
         {
-            *action = UiAction::SetNotifications(!enabled);
+            *action = UiAction::SetNotifications(enabled);
         }
         ui.add_space(4.0);
         if ui

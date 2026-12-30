@@ -11,7 +11,7 @@ use vigil_core::alerts::{
     AlertEvent, AlertRule, ResolvedAlertSettings, RuleState, evaluate, resolve_all,
 };
 use vigil_core::analysis::{RSI_PERIOD, ema_gap_percent, rsi, technical_signal};
-use vigil_core::{Config, INTERVAL_1H, Quote};
+use vigil_core::{Config, Quote};
 use vigil_persistence::Store;
 
 /// Maximum number of event lines in one summary notification.
@@ -119,11 +119,7 @@ impl AlertEngine {
             return;
         };
         let closes: Vec<f64> = match store.load_completed_hourly_bars(&quote.asset, None, None) {
-            Ok(bars) => bars
-                .into_iter()
-                .filter(|bar| bar.interval_seconds == INTERVAL_1H)
-                .map(|bar| bar.adj_close)
-                .collect(),
+            Ok(bars) => bars.into_iter().map(|bar| bar.adj_close).collect(),
             Err(err) => {
                 log::warn!(
                     "loading 1h bars for alerts on {} failed: {err}",
@@ -148,7 +144,7 @@ impl AlertEngine {
             }
         };
         let baseline = match last_snapshot {
-            Some(ts) => now.saturating_sub(ts) >= settings.baseline_max_age_seconds(),
+            Some(ts) => now.saturating_sub(ts) > settings.baseline_max_age_seconds(),
             None => settings.first_cycle_baseline,
         };
         let prior: Vec<(AlertRule, RuleState)> = match store.load_alert_state(&quote.asset) {
@@ -260,7 +256,7 @@ impl AlertEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vigil_core::{AssetKind, Bar, config::AssetAlert};
+    use vigil_core::{AssetKind, Bar, INTERVAL_1H, config::AssetAlert};
 
     fn quote(asset: &str, price: f64, change: Option<f64>) -> Quote {
         Quote {
@@ -364,8 +360,8 @@ mod tests {
         store
             .save_alert_state("BTC", "price_above", false, None)
             .expect("state");
-        // 24 h later exactly: baseline again, condition above but no firing.
-        let now = 1_000 + 24 * 3_600;
+        // Just over 24 h later: baseline again, condition above but no firing.
+        let now = 1_000 + 24 * 3_600 + 1;
         engine.evaluate_quote(&mut store, &quote("BTC", 150.0, None), now);
         assert!(engine.finish_cycle().is_empty());
         let history = store.load_alert_history(50).expect("history");
