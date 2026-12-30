@@ -6,12 +6,12 @@ use std::time::{Duration, Instant};
 
 use craft::egui;
 use craft::settings::{Location, OpenOptions, SettingsStore};
-use vigil_core::{DataStatus, Quote};
+use vigil_core::{DataStatus, INTERVAL_1H, Quote};
 use vigil_persistence::config::{Config, StoredConfig, ValidationIssue};
 use vigil_persistence::ui_state::UiState as SavedUiState;
 use vigil_persistence::{Paths, Store};
 use vigil_service::{Event, Service};
-use vigil_ui::{UiAction, UiState, ViewModel, show};
+use vigil_ui::{DetailData, Screen, UiAction, UiState, ViewModel, show};
 
 use crate::icon;
 
@@ -65,7 +65,7 @@ fn describe_report(report: &craft::settings::LoadReport, config_file: Option<&Pa
     format!("{name}: loaded with warnings")
 }
 
-/// Load and validate configuration, keeping defaults as the last valid fallback at startup.
+/// Load and validate configuration, falling back to defaults at startup.
 fn initial_config(
     paths: &Paths,
     store: &mut SettingsStore<StoredConfig>,
@@ -76,7 +76,7 @@ fn initial_config(
     if !issues.is_empty() {
         let path = config_label(paths);
         let warning = Some(format!(
-            "{path}: {} validation problem(s); using the last valid configuration.",
+            "{path}: {} validation problem(s); using default configuration.",
             issues.len()
         ));
         return (Config::default(), issues, warning);
@@ -154,6 +154,7 @@ pub fn run_smoke(paths: &Paths) -> Result<String, String> {
         &saved.layout,
         &saved.language,
         &config.general.language,
+        saved.selected_asset.clone(),
     );
     let watchlist = config.watchlist();
     let status = if quotes.is_empty() {
@@ -182,6 +183,7 @@ pub fn run_smoke(paths: &Paths) -> Result<String, String> {
             last_error: None,
             last_success_ts,
             version,
+            detail: None,
         };
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -229,6 +231,10 @@ pub struct VigilApp {
     service: Option<Service>,
     ui: UiState,
     persisted_ui: SavedUiState,
+    /// Cached Detail data: asset key, bars generation and computed data.
+    detail: Option<(String, u64, DetailData)>,
+    /// Bumped when stored bars may have changed (bar events and config reload).
+    bars_generation: u64,
     window_size: egui::Vec2,
     last_window_save: Instant,
 }
@@ -247,6 +253,7 @@ impl VigilApp {
             &saved.layout,
             &saved.language,
             &config.general.language,
+            saved.selected_asset.clone(),
         );
         let status = if quotes.is_empty() {
             DataStatus::Idle
@@ -269,6 +276,8 @@ impl VigilApp {
             service: None,
             ui,
             persisted_ui: saved,
+            detail: None,
+            bars_generation: 0,
             window_size,
             last_window_save: Instant::now(),
         };
@@ -316,9 +325,11 @@ impl VigilApp {
                 }
                 Event::BarsUpdated { asset } => {
                     log::info!("bars updated for {asset}");
+                    self.bars_generation = self.bars_generation.wrapping_add(1);
                 }
                 Event::BackfillFinished { asset, result } => {
                     log::info!("backfill for {asset}: {}", result.message());
+                    self.bars_generation = self.bars_generation.wrapping_add(1);
                 }
                 Event::RefreshFailed(message) => {
                     log::warn!("refresh failed: {message}");
@@ -395,10 +406,42 @@ impl VigilApp {
             log::warn!("could not write config.toml: {err}");
             self.config_warning = Some(format!("config.toml not written: {err}"));
         }
+        self.bars_generation = self.bars_generation.wrapping_add(1);
         if changed {
             self.start_service();
         }
         log::info!("configuration reloaded");
+    }
+
+    /// Load the completed 1h bars of the selected Detail asset when missing or stale.
+    fn ensure_detail(&mut self) {
+        if self.ui.screen != Screen::Detail {
+            return;
+        }
+        let Some(asset) = self.ui.selected_asset.as_deref() else {
+            return;
+        };
+        if let Some((key, generation, _)) = &self.detail
+            && key == asset
+            && *generation == self.bars_generation
+        {
+            return;
+        }
+        let bars = {
+            let store = self.store.lock().unwrap_or_else(|err| err.into_inner());
+            match store.load_bars(asset, INTERVAL_1H) {
+                Ok(bars) => bars,
+                Err(err) => {
+                    log::warn!("loading 1h bars for {asset} failed: {err}");
+                    Vec::new()
+                }
+            }
+        };
+        self.detail = Some((
+            asset.to_owned(),
+            self.bars_generation,
+            DetailData::from_bars(&bars),
+        ));
     }
 
     fn persist_ui(&mut self, include_window: bool) {
@@ -416,6 +459,7 @@ impl VigilApp {
             screen: self.ui.screen.as_str().to_owned(),
             layout: self.ui.layout.as_str().to_owned(),
             language: self.ui.language_setting.clone(),
+            selected_asset: self.ui.selected_asset.clone(),
         };
         if next != self.persisted_ui {
             if let Err(err) = next.save(self.paths.ui_state_file.as_deref()) {
@@ -430,6 +474,7 @@ impl eframe::App for VigilApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.process_events();
+        self.ensure_detail();
         let size = ctx.content_rect().size();
         if size.x >= 1.0 && size.y >= 1.0 {
             self.window_size = size;
@@ -451,6 +496,11 @@ impl eframe::App for VigilApp {
                 last_error: self.last_error.as_deref(),
                 last_success_ts: self.last_success_ts,
                 version,
+                detail: self.detail.as_ref().and_then(|(key, _, data)| {
+                    (self.ui.screen == Screen::Detail
+                        && self.ui.selected_asset.as_deref() == Some(key.as_str()))
+                    .then_some(data)
+                }),
             };
             show(ui, &mut self.ui, &view)
         };
@@ -520,6 +570,34 @@ mod tests {
             existing.iter().find(|q| q.asset == "BTC").map(|q| q.price),
             Some(3.0)
         );
+    }
+
+    #[test]
+    fn startup_with_invalid_config_uses_defaults_with_default_message() {
+        let paths = Paths::disabled();
+        let (mut settings, _) = open_settings(&paths);
+        let mut invalid = Config::default();
+        invalid.general.refresh_seconds = 1;
+        settings.set(StoredConfig(invalid));
+        let (config, issues, warning) = initial_config(&paths, &mut settings, None);
+        assert_eq!(config, Config::default());
+        assert!(!issues.is_empty());
+        let warning = warning.expect("warning");
+        assert!(
+            warning.ends_with("validation problem(s); using default configuration."),
+            "{warning}"
+        );
+        assert!(!warning.contains("last valid"));
+    }
+
+    #[test]
+    fn startup_with_valid_config_keeps_loaded_config() {
+        let paths = Paths::disabled();
+        let (mut settings, _) = open_settings(&paths);
+        let (config, issues, warning) = initial_config(&paths, &mut settings, None);
+        assert_eq!(config, Config::default());
+        assert!(issues.is_empty());
+        assert!(warning.is_none(), "{warning:?}");
     }
 
     #[test]

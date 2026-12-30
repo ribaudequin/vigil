@@ -42,7 +42,26 @@
 	Select an asset on the Dashboard.	Selecione um ativo no Painel.
 	Sparkline (illustrative, 7 days)	Minigráfico (ilustrativo, 7 dias)
 	No sparkline cached for this asset.	Sem minigráfico em cache para este ativo.
-	Price chart and indicators arrive in Phase 5.	O gráfico de preços e os indicadores chegam na Fase 5.
+	Price chart (1h)	Gráfico de preços (1h)
+	No 1h bars cached for this asset.	Sem barras de 1h em cache para este ativo.
+	Signal	Sinal
+	Score	Pontuação
+	Not enough bars yet.	Ainda não há barras suficientes.
+	Factor	Fator
+	Value	Valor
+	Contribution	Contribuição
+	RSI	RSI
+	EMA gap	Desvio EMA
+	MACD	MACD
+	ATR	ATR
+	Momentum	Impulso
+	Trend	Tendência
+	Oversold	Sobrevendido
+	Overbought	Sobrecomprado
+	Neutral	Neutro
+	Up	Em alta
+	Down	Em baixa
+	Flat	Estável
 	Day high	Máximo do dia
 	Day low	Mínimo do dia
 	Volume (24h)	Volume (24h)

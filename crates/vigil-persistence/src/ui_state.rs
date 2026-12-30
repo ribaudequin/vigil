@@ -18,6 +18,8 @@ pub struct UiState {
     pub layout: String,
     /// Selected language override: auto, en, pt-pt.
     pub language: String,
+    /// Asset key opened on the Detail screen, if any.
+    pub selected_asset: Option<String>,
 }
 
 impl Default for UiState {
@@ -28,6 +30,7 @@ impl Default for UiState {
             screen: "dashboard".to_owned(),
             layout: "cards".to_owned(),
             language: "auto".to_owned(),
+            selected_asset: None,
         }
     }
 }
@@ -73,6 +76,7 @@ impl UiState {
         if !matches!(self.language.as_str(), "auto" | "en" | "pt-pt") {
             self.language = "auto".to_owned();
         }
+        self.selected_asset = self.selected_asset.filter(|asset| !asset.trim().is_empty());
         self
     }
 }
@@ -100,10 +104,26 @@ mod tests {
             screen: "alerts".to_owned(),
             layout: "table".to_owned(),
             language: "pt-pt".to_owned(),
+            selected_asset: Some("BTC".to_owned()),
         };
         state.save(Some(&path)).expect("save ui.ron");
         assert_eq!(UiState::load(Some(&path)), state);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_ui_ron_without_selected_asset_loads_none() {
+        let text = r#"(
+            window_width: 1200.0,
+            window_height: 760.0,
+            screen: "detail",
+            layout: "cards",
+            language: "en",
+        )"#;
+        let state: UiState = ron::from_str(text).expect("old ui.ron");
+        let state = state.sanitize();
+        assert_eq!(state.selected_asset, None);
+        assert_eq!(state.screen, "detail");
     }
 
     #[test]
@@ -114,11 +134,13 @@ mod tests {
             screen: "nope".to_owned(),
             layout: "grid".to_owned(),
             language: "fr".to_owned(),
+            selected_asset: Some("  ".to_owned()),
         };
         let clean = state.sanitize();
         assert_eq!((clean.window_width, clean.window_height), (960.0, 4320.0));
         assert_eq!(clean.screen, "dashboard");
         assert_eq!(clean.layout, "cards");
         assert_eq!(clean.language, "auto");
+        assert_eq!(clean.selected_asset, None);
     }
 }

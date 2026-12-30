@@ -6,8 +6,11 @@ use craft::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke,
     StrokeKind, Ui, Vec2,
 };
+use vigil_core::analysis::{
+    Candle, FactorKey, FactorState, IndicatorSet, SignalLabel, compute_indicators,
+};
 use vigil_core::config::{AlertKind, Alerts, Config, ValidationIssue};
-use vigil_core::{Asset, AssetKind, DataStatus, Quote};
+use vigil_core::{Asset, AssetKind, Bar, DataStatus, Quote};
 
 use crate::format;
 use crate::i18n::{Lang, resolve_language_setting, tr};
@@ -99,6 +102,32 @@ impl Layout {
     }
 }
 
+/// Data for the Detail screen: completed 1h closes (oldest first) and the shared indicators.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DetailData {
+    /// Completed 1h closes, oldest first.
+    pub closes: Vec<f64>,
+    /// Shared indicators computed from the same bars.
+    pub indicators: IndicatorSet,
+}
+
+impl DetailData {
+    /// Build from completed bars, oldest first. Uses the split-adjusted close and high/low when present.
+    pub fn from_bars(bars: &[Bar]) -> Self {
+        let candles: Vec<Candle> = bars
+            .iter()
+            .map(|bar| match (bar.high, bar.low) {
+                (Some(high), Some(low)) => Candle::with_high_low(high, low, bar.adj_close),
+                _ => Candle::close_only(bar.adj_close),
+            })
+            .collect();
+        Self {
+            closes: candles.iter().map(|candle| candle.close).collect(),
+            indicators: compute_indicators(&candles),
+        }
+    }
+}
+
 /// UI state that persists to `ui.ron`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiState {
@@ -121,6 +150,7 @@ impl UiState {
         layout: &str,
         saved_language: &str,
         configured_language: &str,
+        selected_asset: Option<String>,
     ) -> Self {
         let language_setting = if configured_language == "auto"
             || configured_language == "en"
@@ -140,7 +170,7 @@ impl UiState {
         Self {
             screen: Screen::parse_name(screen),
             layout,
-            selected_asset: None,
+            selected_asset,
             lang: resolve_language_setting(&language_setting),
             language_setting,
         }
@@ -189,6 +219,8 @@ pub struct ViewModel<'a> {
     pub last_success_ts: Option<i64>,
     /// Application version.
     pub version: &'a str,
+    /// Detail screen data for the selected asset, when loaded.
+    pub detail: Option<&'a DetailData>,
 }
 
 /// Render one frame inside the root `Ui` and return the user action.
@@ -196,6 +228,13 @@ pub fn show(ui: &mut Ui, state: &mut UiState, view: &ViewModel<'_>) -> UiAction 
     let p = Palette::from_craft_theme();
     let lang = state.lang;
     let mut action = UiAction::None;
+
+    // Drop a saved selection whose asset left the watchlist.
+    if let Some(key) = state.selected_asset.as_deref()
+        && !view.watchlist.iter().any(|asset| asset.key == key)
+    {
+        state.selected_asset = None;
+    }
 
     // Keyboard shortcuts, ignored while a widget wants text input.
     if !ui.ctx().egui_wants_keyboard_input() {
@@ -908,6 +947,7 @@ fn detail(ui: &mut Ui, p: &Palette, state: &mut UiState, view: &ViewModel<'_>, l
                 };
                 egui::Grid::new("vigil-detail-stats")
                     .num_columns(4)
+                    .min_col_width(160.0)
                     .spacing([28.0, 6.0])
                     .show(ui, |ui| {
                         stat(
@@ -962,28 +1002,7 @@ fn detail(ui: &mut Ui, p: &Palette, state: &mut UiState, view: &ViewModel<'_>, l
         );
         ui.add_space(6.0);
         let points: &[f64] = quote.map(|q| q.sparkline.as_slice()).unwrap_or(&[]);
-        if points.len() >= 2 {
-            let (rect, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 180.0), Sense::hover());
-            ui.painter().rect_filled(rect, CornerRadius::same(8), p.bg);
-            let min = points.iter().copied().fold(f64::INFINITY, f64::min);
-            let max = points.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            let span = (max - min).max(f64::EPSILON);
-            let pts: Vec<egui::Pos2> = points
-                .iter()
-                .enumerate()
-                .map(|(i, v)| {
-                    let x = rect.left()
-                        + 10.0
-                        + (rect.width() - 20.0) * (i as f32 / (points.len() - 1) as f32);
-                    let y =
-                        rect.bottom() - 12.0 - (rect.height() - 24.0) * ((*v - min) / span) as f32;
-                    egui::pos2(x, y)
-                })
-                .collect();
-            ui.painter()
-                .add(egui::Shape::line(pts, Stroke::new(2.0, p.accent)));
-        } else {
+        if !line_chart(ui, p, points, 180.0) {
             ui.label(
                 RichText::new(tr(lang, "No sparkline cached for this asset."))
                     .size(12.0)
@@ -995,11 +1014,195 @@ fn detail(ui: &mut Ui, p: &Palette, state: &mut UiState, view: &ViewModel<'_>, l
     card_frame(p).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.label(
-            RichText::new(tr(lang, "Price chart and indicators arrive in Phase 5."))
+            RichText::new(tr(lang, "Price chart (1h)"))
                 .size(13.0)
                 .color(p.text_muted),
         );
+        ui.add_space(6.0);
+        let closes: &[f64] = view
+            .detail
+            .map(|detail| detail.closes.as_slice())
+            .unwrap_or(&[]);
+        if !line_chart(ui, p, closes, 220.0) {
+            ui.label(
+                RichText::new(tr(lang, "No 1h bars cached for this asset."))
+                    .size(12.0)
+                    .color(p.text_faint),
+            );
+        }
     });
+    ui.add_space(12.0);
+    detail_signal_card(ui, p, lang, view.detail);
+}
+
+/// Draw a line chart from `points` at `height`; returns false when fewer than 2 points exist.
+fn line_chart(ui: &mut Ui, p: &Palette, points: &[f64], height: f32) -> bool {
+    if points.len() < 2 {
+        return false;
+    }
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(8), p.bg);
+    let min = points.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = points.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let span = (max - min).max(f64::EPSILON);
+    let pts: Vec<egui::Pos2> = points
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let x =
+                rect.left() + 10.0 + (rect.width() - 20.0) * (i as f32 / (points.len() - 1) as f32);
+            let y = rect.bottom() - 12.0 - (rect.height() - 24.0) * ((*v - min) / span) as f32;
+            egui::pos2(x, y)
+        })
+        .collect();
+    ui.painter()
+        .add(egui::Shape::line(pts, Stroke::new(2.0, p.accent)));
+    true
+}
+
+fn detail_signal_card(ui: &mut Ui, p: &Palette, lang: Lang, detail: Option<&DetailData>) {
+    let indicators = detail.map(|detail| &detail.indicators);
+    card_frame(p).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new(tr(lang, "Signal"))
+                .size(13.0)
+                .color(p.text_muted),
+        );
+        ui.add_space(6.0);
+        match indicators.and_then(|set| set.signal.as_ref()) {
+            Some(signal) => {
+                let color = match signal.label {
+                    SignalLabel::Buy => p.positive,
+                    SignalLabel::Sell => p.negative,
+                    SignalLabel::Hold => p.text_muted,
+                };
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(signal.label.as_str())
+                            .size(22.0)
+                            .strong()
+                            .color(color),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(format!("{} {:+}", tr(lang, "Score"), signal.score))
+                            .size(13.0)
+                            .color(p.text_muted),
+                    );
+                });
+                ui.add_space(8.0);
+                egui::Grid::new("vigil-detail-signal-factors")
+                    .num_columns(3)
+                    .spacing([24.0, 6.0])
+                    .show(ui, |ui| {
+                        for header in ["Factor", "Value", "Contribution"] {
+                            ui.label(
+                                RichText::new(tr(lang, header))
+                                    .size(10.5)
+                                    .color(p.text_muted)
+                                    .strong(),
+                            );
+                        }
+                        ui.end_row();
+                        for factor in &signal.factors {
+                            let name = format!(
+                                "{} · {}",
+                                tr(lang, factor_name(factor.key)),
+                                tr(lang, state_name(factor.state))
+                            );
+                            ui.label(RichText::new(name).size(12.0).color(p.text));
+                            ui.label(
+                                RichText::new(factor_value(factor.key, factor.value, lang))
+                                    .size(12.0)
+                                    .monospace()
+                                    .color(p.text),
+                            );
+                            ui.label(
+                                RichText::new(format!("{:+}", factor.contribution))
+                                    .size(12.0)
+                                    .monospace()
+                                    .color(p.text_muted),
+                            );
+                            ui.end_row();
+                        }
+                    });
+            }
+            None => {
+                ui.label(
+                    RichText::new(tr(lang, "Not enough bars yet."))
+                        .size(12.0)
+                        .color(p.text_faint),
+                );
+            }
+        }
+        ui.add_space(10.0);
+        ui.separator();
+        ui.add_space(8.0);
+        let rsi = or_dash(indicators.and_then(|set| set.rsi), |value| {
+            format::percent_plain(value, lang)
+        });
+        let ema_gap = or_dash(indicators.and_then(|set| set.ema_gap), |value| {
+            format::percent(Some(value), lang)
+        });
+        let macd = or_dash(
+            indicators
+                .and_then(|set| set.macd)
+                .and_then(|macd| macd.histogram_pct),
+            |value| format::percent(Some(value), lang),
+        );
+        let atr = or_dash(
+            indicators
+                .and_then(|set| set.atr)
+                .map(|atr| atr.value_percent),
+            |value| format::percent(Some(value), lang),
+        );
+        egui::Grid::new("vigil-detail-signal-stats")
+            .num_columns(4)
+            .min_col_width(160.0)
+            .spacing([28.0, 6.0])
+            .show(ui, |ui| {
+                stat(ui, p, lang, "RSI", &rsi);
+                stat(ui, p, lang, "EMA gap", &ema_gap);
+                stat(ui, p, lang, "MACD", &macd);
+                stat(ui, p, lang, "ATR", &atr);
+                ui.end_row();
+            });
+    });
+}
+
+/// Format a value, or an em dash when it needs more bars.
+fn or_dash(value: Option<f64>, format: impl Fn(f64) -> String) -> String {
+    value.map(format).unwrap_or_else(|| "—".to_owned())
+}
+
+fn factor_name(key: FactorKey) -> &'static str {
+    match key {
+        FactorKey::Rsi => "RSI",
+        FactorKey::Ema => "EMA gap",
+        FactorKey::Momentum => "Momentum",
+        FactorKey::Trend => "Trend",
+    }
+}
+
+fn state_name(state: FactorState) -> &'static str {
+    match state {
+        FactorState::Oversold => "Oversold",
+        FactorState::Overbought => "Overbought",
+        FactorState::Neutral => "Neutral",
+        FactorState::Up => "Up",
+        FactorState::Down => "Down",
+        FactorState::Flat => "Flat",
+    }
+}
+
+fn factor_value(key: FactorKey, value: f64, lang: Lang) -> String {
+    match key {
+        FactorKey::Rsi => format::percent_plain(value, lang),
+        FactorKey::Ema | FactorKey::Momentum | FactorKey::Trend => {
+            format::percent(Some(value), lang)
+        }
+    }
 }
 
 fn stat(ui: &mut Ui, p: &Palette, lang: Lang, label: &str, value: &str) {
@@ -1423,4 +1626,147 @@ fn draw_brand_icon(ui: &mut Ui, p: &Palette, size: f32) {
     painter.circle_filled(center, size * 0.05, p.sand);
     let glint = egui::pos2(center.x - size * 0.19, center.y - size * 0.17);
     painter.circle_filled(glint, size * 0.035, p.accent);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close_only(closes: Vec<f64>) -> DetailData {
+        let candles: Vec<Candle> = closes
+            .iter()
+            .map(|&close| Candle::close_only(close))
+            .collect();
+        DetailData {
+            closes,
+            indicators: compute_indicators(&candles),
+        }
+    }
+
+    fn collect_shape(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_shape(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn render(state: &mut UiState, view: &ViewModel<'_>) -> Vec<String> {
+        let ctx = egui::Context::default();
+        crate::theme::apply_theme(&ctx);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1280.0, 2600.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| {
+            let _ = show(ui, state, view);
+        });
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_shape(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    fn detail_view<'a>(
+        config: &'a Config,
+        watchlist: &'a [Asset],
+        detail: Option<&'a DetailData>,
+    ) -> ViewModel<'a> {
+        ViewModel {
+            status: DataStatus::Stale,
+            quotes: &[],
+            watchlist,
+            config,
+            config_path: None,
+            data_path: None,
+            log_path: None,
+            config_warning: None,
+            store_warning: None,
+            validation_issues: &[],
+            last_error: None,
+            last_success_ts: None,
+            version: "0.1.0",
+            detail,
+        }
+    }
+
+    #[test]
+    fn detail_restores_saved_selection_and_clears_unknown_key() {
+        let config = Config::default();
+        let watchlist = config.watchlist();
+        let mut state = UiState::from_parts("detail", "cards", "en", "en", Some("BTC".to_owned()));
+        assert_eq!(state.screen, Screen::Detail);
+        assert_eq!(state.selected_asset.as_deref(), Some("BTC"));
+        let texts = render(&mut state, &detail_view(&config, &watchlist, None));
+        assert_eq!(state.selected_asset.as_deref(), Some("BTC"));
+        assert!(texts.iter().any(|text| text == "Asset detail"));
+
+        let mut unknown =
+            UiState::from_parts("detail", "cards", "en", "en", Some("NOPE".to_owned()));
+        let texts = render(&mut unknown, &detail_view(&config, &watchlist, None));
+        assert_eq!(unknown.selected_asset, None);
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "Select an asset on the Dashboard.")
+        );
+    }
+
+    #[test]
+    fn detail_shows_1h_chart_and_signal_card() {
+        let config = Config::default();
+        let watchlist = config.watchlist();
+        let closes: Vec<f64> = (0..30).map(|i| 100.0 + f64::from(i) * 2.0).collect();
+        let data = close_only(closes);
+        assert_eq!(
+            data.indicators.signal.as_ref().map(|s| s.label),
+            Some(SignalLabel::Buy)
+        );
+        let mut state = UiState::from_parts("detail", "cards", "en", "en", Some("BTC".to_owned()));
+        let texts = render(&mut state, &detail_view(&config, &watchlist, Some(&data)));
+        let joined = texts.join("\n");
+        assert!(joined.contains("Price chart (1h)"), "{joined}");
+        assert!(joined.contains("Signal"), "{joined}");
+        assert!(joined.contains("BUY"), "{joined}");
+        assert!(joined.contains("Score +2"), "{joined}");
+        assert!(joined.contains("Momentum"), "{joined}");
+        assert!(joined.contains("ATR"), "{joined}");
+        assert!(
+            !joined.contains("No 1h bars cached for this asset."),
+            "{joined}"
+        );
+        assert!(!joined.contains("Not enough bars yet."), "{joined}");
+    }
+
+    #[test]
+    fn detail_shows_empty_states_without_bars() {
+        let config = Config::default();
+        let watchlist = config.watchlist();
+        let mut state = UiState::from_parts("detail", "cards", "en", "en", Some("BTC".to_owned()));
+        let texts = render(&mut state, &detail_view(&config, &watchlist, None));
+        let joined = texts.join("\n");
+        assert!(
+            joined.contains("No 1h bars cached for this asset."),
+            "{joined}"
+        );
+        assert!(joined.contains("Not enough bars yet."), "{joined}");
+
+        let one = close_only(vec![100.0]);
+        let texts = render(&mut state, &detail_view(&config, &watchlist, Some(&one)));
+        let joined = texts.join("\n");
+        assert!(
+            joined.contains("No 1h bars cached for this asset."),
+            "{joined}"
+        );
+        assert!(joined.contains("Not enough bars yet."), "{joined}");
+    }
 }
