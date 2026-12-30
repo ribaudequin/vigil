@@ -1,34 +1,38 @@
-//! Vigil backtest CLI. Phase 4 ships the sidecar contract; the engine lands in Phase 5.
+//! Vigil offline backtest CLI.
+
+mod cli;
+
+use std::io::Write;
 
 use clap::Parser;
-
-/// Contract flags reserved for the Phase 5 backtest engine.
-#[derive(Debug, Parser)]
-#[command(
-    name = "vigil-backtest",
-    version,
-    about = "Vigil backtest CLI (engine arrives in Phase 5)"
-)]
-struct Args {
-    /// Asset key to backtest (for example BTC).
-    #[arg(long, value_name = "ASSET")]
-    asset: Option<String>,
-    /// Start date (YYYY-MM-DD).
-    #[arg(long, value_name = "DATE")]
-    from: Option<String>,
-    /// End date (YYYY-MM-DD).
-    #[arg(long, value_name = "DATE")]
-    to: Option<String>,
-    /// Output file (JSON).
-    #[arg(long, value_name = "FILE")]
-    out: Option<String>,
-}
+use cli::{Args, EXIT_OK, run};
 
 fn main() -> std::process::ExitCode {
     let args = Args::parse();
-    let _ = (&args.asset, &args.from, &args.to, &args.out);
-    eprintln!(
-        "vigil-backtest: the backtest engine arrives in Phase 5; this Phase 4 build is a contract stub."
-    );
-    std::process::ExitCode::from(2)
+    match run(&args) {
+        Ok(output) => match write_output(&output) {
+            Ok(()) => std::process::ExitCode::from(EXIT_OK),
+            Err(err) => {
+                eprintln!("vigil-backtest: could not write output: {err}");
+                std::process::ExitCode::FAILURE
+            }
+        },
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::ExitCode::from(err.exit_code())
+        }
+    }
+}
+
+/// Write the full output to stdout; a closed pipe (for example `| head`) is not an error.
+fn write_output(text: &str) -> std::io::Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    match stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(err) => Err(err),
+    }
 }

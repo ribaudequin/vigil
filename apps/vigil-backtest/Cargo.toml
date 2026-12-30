@@ -1,6 +1,6 @@
 [package]
 name = "vigil-backtest"
-description = "Vigil backtest sidecar CLI (contract stub in Phase 4)."
+description = "Vigil offline backtest CLI."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,7 +17,10 @@ name = "vigil-backtest"
 path = "src/main.rs"
 
 [dependencies]
+chrono = { workspace = true }
 clap = { workspace = true }
+vigil-core = { workspace = true }
+vigil-persistence = { workspace = true }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
