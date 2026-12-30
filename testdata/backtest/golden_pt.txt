@@ -1,0 +1,26 @@
+Gerado em: 2026-12-30T12:00:00Z
+Versão do esquema: 1
+Intervalo da barra: 3600 s
+Passo: 1 h
+Horizontes: 1, 4 h
+
+Ativo | Amostra | Horizonte | Limiar | n | Acertos | Taxa de acerto | Wilson 95% | Retorno médio | Mediana | Melhor | Pior | MAE | Estado
+-----------------------------------------------------------------------------------------------------------------------------------------
+AAA | amostra interna | 1 h | 1 | 51 | 28 | 54.90% | 41.38-67.73% | 0.05% | -0.19% | 5.06% | -5.34% | 0.87% | ok
+AAA | amostra interna | 1 h | 2 | 42 | 25 | 59.52% | 44.49-72.96% | -0.07% | -0.23% | 5.06% | -5.34% | 0.58% | ok
+AAA | amostra interna | 1 h | 3 | 18 | 11 | - | - | - | - | - | - | - | amostra insuficiente
+AAA | amostra interna | 4 h | 1 | 48 | 22 | 45.83% | 32.58-59.71% | 0.61% | 0.42% | 20.21% | -18.42% | 4.66% | ok
+AAA | amostra interna | 4 h | 2 | 39 | 18 | 46.15% | 31.57-61.43% | 0.02% | -1.90% | 20.21% | -17.04% | 3.86% | ok
+AAA | amostra interna | 4 h | 3 | 15 | 8 | - | - | - | - | - | - | - | amostra insuficiente
+AAA | amostra externa | 1 h | 1 | 26 | 15 | 57.69% | 38.95-74.46% | -0.14% | -0.22% | 5.16% | -5.43% | 0.79% | ok
+AAA | amostra externa | 1 h | 2 | 23 | 14 | 60.87% | 40.79-77.84% | -0.79% | -1.17% | 4.65% | -5.43% | 0.49% | ok
+AAA | amostra externa | 1 h | 3 | 8 | 5 | - | - | - | - | - | - | - | amostra insuficiente
+AAA | amostra externa | 4 h | 1 | 26 | 12 | 46.15% | 28.76-64.54% | 2.10% | 1.96% | 20.61% | -18.45% | 4.72% | ok
+AAA | amostra externa | 4 h | 2 | 23 | 11 | 47.83% | 29.24-67.04% | -0.11% | -2.07% | 18.82% | -18.45% | 3.58% | ok
+AAA | amostra externa | 4 h | 3 | 8 | 4 | - | - | - | - | - | - | - | amostra insuficiente
+ALL | amostra externa | 1 h | 1 | 26 | 15 | 57.69% | 38.95-74.46% | -0.14% | -0.22% | 5.16% | -5.43% | 0.79% | ok
+ALL | amostra externa | 1 h | 2 | 23 | 14 | 60.87% | 40.79-77.84% | -0.79% | -1.17% | 4.65% | -5.43% | 0.49% | ok
+ALL | amostra externa | 1 h | 3 | 0 | 0 | - | - | - | - | - | - | - | amostra insuficiente
+ALL | amostra externa | 4 h | 1 | 26 | 12 | 46.15% | 28.76-64.54% | 2.10% | 1.96% | 20.61% | -18.45% | 4.72% | ok
+ALL | amostra externa | 4 h | 2 | 23 | 11 | 47.83% | 29.24-67.04% | -0.11% | -2.07% | 18.82% | -18.45% | 3.58% | ok
+ALL | amostra externa | 4 h | 3 | 0 | 0 | - | - | - | - | - | - | - | amostra insuficiente

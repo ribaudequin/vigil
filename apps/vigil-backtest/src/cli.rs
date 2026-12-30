@@ -633,6 +633,77 @@ mod tests {
         assert_eq!(err.exit_code(), EXIT_DATABASE);
     }
 
+    fn testdata(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/backtest")
+            .join(name)
+    }
+
+    fn golden_bars() -> Vec<Bar> {
+        let text = std::fs::read_to_string(testdata("bars.csv")).expect("read bars.csv");
+        let mut bars = Vec::new();
+        for (index, line) in text.lines().enumerate() {
+            if index == 0 {
+                assert_eq!(line, "ts,open,high,low,close");
+                continue;
+            }
+            let columns: Vec<&str> = line.split(',').collect();
+            let ts: i64 = columns[0].parse().expect("ts");
+            let open: f64 = columns[1].parse().expect("open");
+            let high: f64 = columns[2].parse().expect("high");
+            let low: f64 = columns[3].parse().expect("low");
+            let close: f64 = columns[4].parse().expect("close");
+            bars.push(Bar {
+                asset: "AAA".to_owned(),
+                interval_seconds: INTERVAL_1H,
+                ts,
+                open: Some(open),
+                high: Some(high),
+                low: Some(low),
+                close,
+                adj_close: close,
+                volume: Some(1000.0),
+                currency: "USD".to_owned(),
+                source: "fixture".to_owned(),
+            });
+        }
+        bars
+    }
+
+    #[test]
+    fn cli_output_matches_shared_golden_files() {
+        let dir = temp_dir("golden");
+        let db = dir.join("vigil.db");
+        let mut store = Store::open(&db).expect("open");
+        store.save_bars(&golden_bars()).expect("save bars");
+        drop(store);
+        let db = db.to_str().unwrap();
+        let base = [
+            "--db",
+            db,
+            "--asset",
+            "AAA",
+            "--step-hours",
+            "1",
+            "--horizon-hours",
+            "1,4",
+        ];
+        let expected = |name: &str| std::fs::read_to_string(testdata(name)).expect(name);
+
+        let csv =
+            run_fixture(&[base.as_slice(), &["--format", "csv"]].concat(), &NO_ENV).expect("csv");
+        assert_eq!(csv, expected("golden.csv"));
+        let json =
+            run_fixture(&[base.as_slice(), &["--format", "json"]].concat(), &NO_ENV).expect("json");
+        assert_eq!(json, expected("golden.json"));
+        let en =
+            run_fixture(&[base.as_slice(), &["--lang", "en"]].concat(), &NO_ENV).expect("text en");
+        assert_eq!(en, expected("golden_en.txt"));
+        let pt = run_fixture(&[base.as_slice(), &["--lang", "pt-pt"]].concat(), &NO_ENV)
+            .expect("text pt");
+        assert_eq!(pt, expected("golden_pt.txt"));
+    }
+
     #[test]
     fn read_only_run_leaves_the_database_untouched() {
         let (dir, db) = fixture_db("readonly");

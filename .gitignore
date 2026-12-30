@@ -43,6 +43,7 @@ MEMORY/
 .memory-snapshots/
 .freebuff/
 scripts/snapshot-memory.sh
+scripts/watch-ci.sh
 
 # Any other local Markdown notes stay out of the repository.
 *.md

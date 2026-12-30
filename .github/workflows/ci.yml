@@ -175,6 +175,7 @@ jobs:
           chmod +x "$APPIMAGE"
           "$APPIMAGE" --appimage-extract-and-run --version
           "$APPIMAGE" --appimage-extract-and-run backtest --version
+          "$APPIMAGE" --appimage-extract-and-run backtest --help >/dev/null
           xvfb-run -a "$APPIMAGE" --appimage-extract-and-run --isolated --smoke-test
 
   package-windows:
