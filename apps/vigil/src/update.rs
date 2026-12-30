@@ -64,11 +64,18 @@ pub fn fetch_latest_from(url: &str) -> Result<String, String> {
         .redirects(0)
         .user_agent(concat!("Vigil/", env!("CARGO_PKG_VERSION")))
         .build();
-    let response = agent
+    let response = match agent
         .get(url)
         .set("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|err| err.to_string())?;
+    {
+        Ok(response) => response,
+        Err(ureq::Error::Status(404, _)) => return Err("no published release found".to_owned()),
+        Err(ureq::Error::Status(code, _)) => {
+            return Err(format!("release check returned HTTP {code}"));
+        }
+        Err(err) => return Err(err.to_string()),
+    };
     if response.status() != 200 {
         return Err(format!("release check returned HTTP {}", response.status()));
     }
@@ -149,7 +156,16 @@ mod tests {
         assert_eq!(fetch_latest_from(&url), Ok("v0.2.0".to_owned()));
 
         let url = serve("404 Not Found", "{}".to_owned());
-        assert!(fetch_latest_from(&url).is_err());
+        assert_eq!(
+            fetch_latest_from(&url),
+            Err("no published release found".to_owned())
+        );
+
+        let url = serve("500 Internal Server Error", "{}".to_owned());
+        assert_eq!(
+            fetch_latest_from(&url),
+            Err("release check returned HTTP 500".to_owned())
+        );
 
         let big = "x".repeat((MAX_BODY_BYTES + 10) as usize);
         let url = serve(

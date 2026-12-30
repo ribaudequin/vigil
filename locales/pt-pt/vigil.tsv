@@ -120,3 +120,9 @@
 	Update available	Atualização disponível
 	Update check failed	Falhou a procura de atualizações
 	Dismiss	Fechar
+	{asset} price {value} rose above {threshold}	{asset} preço {value} subiu acima de {threshold}
+	{asset} price {value} fell below {threshold}	{asset} preço {value} desceu abaixo de {threshold}
+	{asset} 24h change {value}% reached {threshold}%	{asset} variação 24h {value}% atingiu {threshold}%
+	{asset} RSI {value} reached {threshold}	{asset} RSI {value} atingiu {threshold}
+	{asset} RSI {value} dropped to {threshold}	{asset} RSI {value} desceu a {threshold}
+	No published release found	Ainda não há versões publicadas

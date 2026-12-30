@@ -227,8 +227,10 @@ pub struct ViewModel<'a> {
     pub version: &'a str,
     /// Detail screen data for the selected asset, when loaded.
     pub detail: Option<&'a DetailData>,
-    /// Result of the last notification test or update check, shown in Settings.
-    pub status_message: Option<&'a str>,
+    /// Result of the last "Test notification" action, shown in Settings.
+    pub notification_status: Option<&'a str>,
+    /// Result of the last update check, shown in Settings.
+    pub update_status: Option<&'a str>,
 }
 
 /// Render one frame inside the root `Ui` and return the user action.
@@ -1568,6 +1570,10 @@ fn settings(
             .size(12.0)
             .color(p.text_muted),
         );
+        if let Some(message) = view.notification_status {
+            ui.add_space(4.0);
+            ui.label(RichText::new(message).size(12.0).color(p.text_muted));
+        }
     });
     ui.add_space(10.0);
     card_frame(p).show(ui, |ui| {
@@ -1586,7 +1592,7 @@ fn settings(
                 *action = UiAction::CheckForUpdates;
             }
         });
-        if let Some(message) = view.status_message {
+        if let Some(message) = view.update_status {
             ui.add_space(4.0);
             ui.label(RichText::new(message).size(12.0).color(p.text_muted));
         }
@@ -1796,7 +1802,8 @@ mod tests {
             last_success_ts: None,
             version: "0.1.0",
             detail,
-            status_message: None,
+            notification_status: None,
+            update_status: None,
         }
     }
 

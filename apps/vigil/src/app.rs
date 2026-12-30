@@ -29,7 +29,11 @@ struct Toast {
 }
 
 impl Toast {
-    fn from_events(events: &[vigil_core::alerts::AlertEvent], now: i64) -> Option<Self> {
+    fn from_events(
+        events: &[vigil_core::alerts::AlertEvent],
+        now: i64,
+        lang: vigil_ui::i18n::Lang,
+    ) -> Option<Self> {
         if events.is_empty() {
             return None;
         }
@@ -37,7 +41,7 @@ impl Toast {
             lines: events
                 .iter()
                 .take(5)
-                .map(|event| event.message.clone())
+                .map(|event| alert_line(lang, event))
                 .collect(),
             expires_at: now + TOAST_SECONDS,
         })
@@ -46,6 +50,30 @@ impl Toast {
     fn visible(&self, now: i64) -> bool {
         now < self.expires_at
     }
+}
+
+/// Localized toast sentence built from the event structure; the stored English
+/// message remains the fallback for unknown kinds.
+fn alert_line(lang: vigil_ui::i18n::Lang, event: &vigil_core::alerts::AlertEvent) -> String {
+    use vigil_core::alerts::AlertRule;
+    let template = match event.rule {
+        AlertRule::PriceAbove => "{asset} price {value} rose above {threshold}",
+        AlertRule::PriceBelow => "{asset} price {value} fell below {threshold}",
+        AlertRule::PercentChangeAbs => "{asset} 24h change {value}% reached {threshold}%",
+        AlertRule::RsiHigh => "{asset} RSI {value} reached {threshold}",
+        AlertRule::RsiLow => "{asset} RSI {value} dropped to {threshold}",
+    };
+    let number = |value: f64| match event.rule {
+        AlertRule::RsiHigh | AlertRule::RsiLow => format!("{value:.1}"),
+        _ => format!("{value:.2}"),
+    };
+    vigil_ui::i18n::tr(lang, template)
+        .replace("{asset}", &event.asset)
+        .replace("{threshold}", &number(event.threshold))
+        .replace(
+            "{value}",
+            &event.value.map(number).unwrap_or_else(|| "—".to_owned()),
+        )
 }
 
 fn now_ts() -> i64 {
@@ -217,7 +245,8 @@ pub fn run_smoke(paths: &Paths) -> Result<String, String> {
             last_success_ts,
             version,
             detail: None,
-            status_message: None,
+            notification_status: None,
+            update_status: None,
         };
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -274,7 +303,8 @@ pub struct VigilApp {
     last_window_save: Instant,
     notifier: Arc<dyn Notifier>,
     toast: Option<Toast>,
-    status_message: Option<String>,
+    notification_status: Option<String>,
+    update_status: Option<String>,
     update_rx: Option<Receiver<Result<String, String>>>,
 }
 
@@ -323,7 +353,8 @@ impl VigilApp {
             last_window_save: Instant::now(),
             notifier: Arc::new(SystemNotifier),
             toast: None,
-            status_message: None,
+            notification_status: None,
+            update_status: None,
             update_rx: None,
         };
         app.start_service();
@@ -415,7 +446,7 @@ impl VigilApp {
                     }
                 }
                 Event::Alerts(events) => {
-                    if let Some(toast) = Toast::from_events(&events, now_ts()) {
+                    if let Some(toast) = Toast::from_events(&events, now_ts(), self.ui.lang) {
                         self.toast = Some(toast);
                     }
                 }
@@ -425,26 +456,20 @@ impl VigilApp {
             match rx.try_recv() {
                 Ok(Ok(tag)) => {
                     self.update_rx = None;
-                    self.status_message = Some(
+                    self.update_status = Some(
                         match update::check_version(env!("CARGO_PKG_VERSION"), &tag) {
                             Ok(Some(tag)) => format!(
                                 "{}: {tag}",
                                 vigil_ui::i18n::tr(self.ui.lang, "Update available")
                             ),
                             Ok(None) => vigil_ui::i18n::tr(self.ui.lang, "Up to date").to_owned(),
-                            Err(err) => format!(
-                                "{}: {err}",
-                                vigil_ui::i18n::tr(self.ui.lang, "Update check failed")
-                            ),
+                            Err(err) => self.update_error(&err),
                         },
                     );
                 }
                 Ok(Err(err)) => {
                     self.update_rx = None;
-                    self.status_message = Some(format!(
-                        "{}: {err}",
-                        vigil_ui::i18n::tr(self.ui.lang, "Update check failed")
-                    ));
+                    self.update_status = Some(self.update_error(&err));
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => self.update_rx = None,
@@ -477,17 +502,20 @@ impl VigilApp {
                 if let Err(err) = self.settings.flush() {
                     log::warn!("could not save notification preference: {err}");
                 }
-                self.status_message = None;
+                self.notification_status = None;
                 self.start_service();
             }
             UiAction::TestNotification => {
-                self.status_message = Some(match self.notifier.notify("Vigil test notification") {
-                    Ok(()) => vigil_ui::i18n::tr(self.ui.lang, "Test notification sent").to_owned(),
-                    Err(err) => format!(
-                        "{}: {err}",
-                        vigil_ui::i18n::tr(self.ui.lang, "Notification test failed")
-                    ),
-                });
+                self.notification_status =
+                    Some(match self.notifier.notify("Vigil test notification") {
+                        Ok(()) => {
+                            vigil_ui::i18n::tr(self.ui.lang, "Test notification sent").to_owned()
+                        }
+                        Err(err) => format!(
+                            "{}: {err}",
+                            vigil_ui::i18n::tr(self.ui.lang, "Notification test failed")
+                        ),
+                    });
             }
             UiAction::CheckForUpdates => {
                 if self.update_rx.is_none() {
@@ -496,11 +524,23 @@ impl VigilApp {
                         let _ = tx.send(update::fetch_latest());
                     });
                     self.update_rx = Some(rx);
-                    self.status_message =
+                    self.update_status =
                         Some(vigil_ui::i18n::tr(self.ui.lang, "Checking for updates…").to_owned());
                 }
             }
         }
+    }
+
+    fn update_error(&self, err: &str) -> String {
+        let detail = if err == "no published release found" {
+            vigil_ui::i18n::tr(self.ui.lang, "No published release found")
+        } else {
+            err
+        };
+        format!(
+            "{}: {detail}",
+            vigil_ui::i18n::tr(self.ui.lang, "Update check failed")
+        )
     }
 
     #[allow(deprecated)]
@@ -663,7 +703,8 @@ impl eframe::App for VigilApp {
                         && self.ui.selected_asset.as_deref() == Some(key.as_str()))
                     .then_some(data)
                 }),
-                status_message: self.status_message.as_deref(),
+                notification_status: self.notification_status.as_deref(),
+                update_status: self.update_status.as_deref(),
             };
             show(ui, &mut self.ui, &view)
         };
@@ -779,16 +820,19 @@ mod tests {
             .map(|i| AlertEvent {
                 asset: format!("A{i}"),
                 rule: AlertRule::PriceAbove,
-                value: None,
+                value: Some(1.0),
                 threshold: 0.0,
                 fired_at: 100,
                 message: format!("line {i}"),
             })
             .collect();
-        let toast = Toast::from_events(&events, 1_000).expect("toast");
+        let toast = Toast::from_events(&events, 1_000, vigil_ui::i18n::Lang::En).expect("toast");
         assert_eq!(toast.lines.len(), 5);
+        assert_eq!(toast.lines[0], "A0 price 1.00 rose above 0.00");
+        let pt = Toast::from_events(&events, 1_000, vigil_ui::i18n::Lang::PtPt).expect("pt toast");
+        assert_eq!(pt.lines[0], "A0 preço 1.00 subiu acima de 0.00");
         assert!(toast.visible(1_000 + TOAST_SECONDS - 1));
         assert!(!toast.visible(1_000 + TOAST_SECONDS));
-        assert!(Toast::from_events(&[], 1_000).is_none());
+        assert!(Toast::from_events(&[], 1_000, vigil_ui::i18n::Lang::En).is_none());
     }
 }
