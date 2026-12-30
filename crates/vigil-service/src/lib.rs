@@ -15,7 +15,9 @@ use vigil_core::{Asset, Quote};
 use vigil_persistence::Store;
 
 use provider::{LiveProvider, Provider};
-use scheduler::{CryptoLane, LaneConfig, ProviderHealth, StockLane};
+use scheduler::{
+    CryptoLane, EVENT_QUEUE_CAPACITY, EventSink, LaneConfig, ProviderHealth, StockLane,
+};
 
 /// Result of one explicit backfill request.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,7 +103,7 @@ impl Service {
         api_key: Option<String>,
         store: Arc<Mutex<Store>>,
     ) -> Self {
-        let (event_tx, event_rx) = mpsc::channel::<Event>();
+        let (event_tx, event_rx) = mpsc::sync_channel::<Event>(EVENT_QUEUE_CAPACITY);
         let (crypto_tx, crypto_rx) = mpsc::channel::<CryptoCommand>();
         let (stock_tx, stock_rx) = mpsc::channel::<StockCommand>();
         let now = now_ts();
@@ -110,8 +112,9 @@ impl Service {
         let crypto_health = Arc::new(Mutex::new(ProviderHealth::default()));
         let crypto_store = Arc::clone(&store);
         let stock_store = Arc::clone(&store);
-        let crypto_events = event_tx.clone();
-        let stock_events = event_tx;
+        let events = Arc::new(EventSink::new(event_tx));
+        let crypto_events = Arc::clone(&events);
+        let stock_events = events;
         let crypto_assets = assets.clone();
         let stock_assets = assets;
         let crypto_api_key = api_key.clone();
@@ -168,7 +171,8 @@ impl Service {
     /// Start a worker with a fake provider-free configuration (used by smoke tests).
     /// The worker exits when the service is dropped.
     pub fn start_idle() -> Self {
-        let (event_tx, event_rx) = mpsc::channel::<Event>();
+        let (event_tx, event_rx) = mpsc::sync_channel::<Event>(EVENT_QUEUE_CAPACITY);
+        let events = Arc::new(EventSink::new(event_tx));
         let (stock_tx, stock_rx) = mpsc::channel::<StockCommand>();
         thread::Builder::new()
             .name("vigil-refresh-idle".to_owned())
@@ -176,11 +180,11 @@ impl Service {
                 while let Ok(command) = stock_rx.recv() {
                     match command {
                         StockCommand::RefreshNow => {
-                            let _ = event_tx.send(Event::RefreshStarted);
-                            let _ = event_tx.send(Event::RefreshFinished);
+                            events.send(Event::RefreshStarted);
+                            events.send(Event::RefreshFinished);
                         }
                         StockCommand::Backfill(asset) => {
-                            let _ = event_tx.send(Event::BackfillFinished {
+                            events.send(Event::BackfillFinished {
                                 asset,
                                 result: BackfillResult::Empty,
                             });

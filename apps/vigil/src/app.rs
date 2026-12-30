@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use craft::egui;
 use craft::settings::{Location, OpenOptions, SettingsStore};
-use vigil_core::{DataStatus, INTERVAL_1H, Quote};
+use vigil_core::{Asset, DataStatus, INTERVAL_1H, Quote};
 use vigil_persistence::config::{Config, StoredConfig, ValidationIssue};
 use vigil_persistence::ui_state::UiState as SavedUiState;
 use vigil_persistence::{Paths, Store};
@@ -220,6 +220,7 @@ pub struct VigilApp {
     paths: Paths,
     settings: SettingsStore<StoredConfig>,
     config: Config,
+    watchlist: Vec<Asset>,
     validation_issues: Vec<ValidationIssue>,
     config_warning: Option<String>,
     store: Arc<Mutex<Store>>,
@@ -261,10 +262,12 @@ impl VigilApp {
             DataStatus::Stale
         };
         vigil_ui::apply_theme(&cc.egui_ctx);
+        let watchlist = config.watchlist();
         let mut app = Self {
             paths,
             settings,
             config,
+            watchlist,
             validation_issues,
             config_warning,
             store: Arc::new(Mutex::new(store)),
@@ -287,7 +290,7 @@ impl VigilApp {
 
     fn start_service(&mut self) {
         self.service = None;
-        let assets = self.config.watchlist();
+        let assets = self.watchlist.clone();
         let refresh = self.config.general.refresh_seconds;
         let api_key = std::env::var("COINGECKO_API_KEY")
             .ok()
@@ -399,6 +402,7 @@ impl VigilApp {
         }
         let changed = loaded != self.config;
         self.config = loaded;
+        self.watchlist = self.config.watchlist();
         self.validation_issues.clear();
         self.config_warning = None;
         self.settings.set(StoredConfig(self.config.clone()));
@@ -480,12 +484,11 @@ impl eframe::App for VigilApp {
             self.window_size = size;
         }
         let version = env!("CARGO_PKG_VERSION");
-        let watchlist = self.config.watchlist();
         let action = {
             let view = ViewModel {
                 status: self.status,
                 quotes: &self.quotes,
-                watchlist: &watchlist,
+                watchlist: &self.watchlist,
                 config: &self.config,
                 config_path: self.paths.config_file.as_deref(),
                 data_path: self.paths.data_dir.as_deref(),
