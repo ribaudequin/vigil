@@ -107,3 +107,16 @@
 	Rate limited; waiting before the next refresh	Limite de pedidos atingido; a aguardar antes da próxima atualização
 	The last refresh failed.	A última atualização falhou.
 	Data store unavailable; quotes will not be cached.	Arquivo de dados indisponível; as cotações não serão guardadas em cache.
+	System notifications	Notificações do sistema
+	Enable system notifications	Ativar notificações do sistema
+	Test notification	Testar notificação
+	Test notification sent	Notificação de teste enviada
+	Notification test failed	Falhou o teste de notificação
+	System notifications need a D-Bus service on Linux, a Start menu shortcut on Windows, or Notification Center on macOS. In-app toasts and alert history always work.	As notificações do sistema precisam de um serviço D-Bus no Linux, de um atalho no menu Iniciar no Windows ou do Centro de Notificações no macOS. Os avisos na aplicação e o histórico de alertas funcionam sempre.
+	Updates	Atualizações
+	Check for updates	Procurar atualizações
+	Checking for updates…	A procurar atualizações…
+	Up to date	Atualizado
+	Update available	Atualização disponível
+	Update check failed	Falhou a procura de atualizações
+	Dismiss	Fechar

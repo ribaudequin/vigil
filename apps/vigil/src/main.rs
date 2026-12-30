@@ -2,6 +2,8 @@
 
 mod app;
 mod icon;
+mod notifier;
+mod update;
 
 use std::path::PathBuf;
 

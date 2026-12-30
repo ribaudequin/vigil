@@ -189,6 +189,12 @@ pub enum UiAction {
     ReloadConfig,
     /// Persist a new `general.language` value (`auto`, `en`, `pt-pt`).
     SetLanguage(String),
+    /// Persist the system notification switch.
+    SetNotifications(bool),
+    /// Show one system test notification.
+    TestNotification,
+    /// Check the latest GitHub release.
+    CheckForUpdates,
 }
 
 /// Read-only data passed into the renderer.
@@ -221,6 +227,8 @@ pub struct ViewModel<'a> {
     pub version: &'a str,
     /// Detail screen data for the selected asset, when loaded.
     pub detail: Option<&'a DetailData>,
+    /// Result of the last notification test or update check, shown in Settings.
+    pub status_message: Option<&'a str>,
 }
 
 /// Render one frame inside the root `Ui` and return the user action.
@@ -1522,6 +1530,67 @@ fn settings(
             *action = UiAction::ReloadConfig;
         }
     });
+    ui.add_space(10.0);
+    card_frame(p).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new(tr(lang, "System notifications"))
+                .strong()
+                .color(p.text),
+        );
+        ui.add_space(6.0);
+        let enabled = view.config.general.notifications;
+        let label = tr(lang, "Enable system notifications");
+        if ui
+            .checkbox(&mut { enabled }, RichText::new(label).color(p.text))
+            .clicked()
+        {
+            *action = UiAction::SetNotifications(!enabled);
+        }
+        ui.add_space(4.0);
+        if ui
+            .add(
+                egui::Button::new(RichText::new(tr(lang, "Test notification")).color(p.text))
+                    .fill(p.raised)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(8),
+            )
+            .clicked()
+        {
+            *action = UiAction::TestNotification;
+        }
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(tr(
+                lang,
+                "System notifications need a D-Bus service on Linux, a Start menu shortcut on Windows, or Notification Center on macOS. In-app toasts and alert history always work.",
+            ))
+            .size(12.0)
+            .color(p.text_muted),
+        );
+    });
+    ui.add_space(10.0);
+    card_frame(p).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tr(lang, "Updates")).strong().color(p.text));
+            if ui
+                .add(
+                    egui::Button::new(RichText::new(tr(lang, "Check for updates")).color(p.text))
+                        .fill(p.raised)
+                        .stroke(Stroke::new(1.0, p.border))
+                        .corner_radius(8),
+                )
+                .clicked()
+            {
+                *action = UiAction::CheckForUpdates;
+            }
+        });
+        if let Some(message) = view.status_message {
+            ui.add_space(4.0);
+            ui.label(RichText::new(message).size(12.0).color(p.text_muted));
+        }
+    });
 }
 
 fn path_row(ui: &mut Ui, p: &Palette, lang: Lang, label: &str, path: Option<&Path>) {
@@ -1727,6 +1796,7 @@ mod tests {
             last_success_ts: None,
             version: "0.1.0",
             detail,
+            status_message: None,
         }
     }
 

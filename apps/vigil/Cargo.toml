@@ -26,6 +26,9 @@ eframe = { workspace = true, features = ["glow", "x11", "wayland", "default_font
 clap = { workspace = true }
 log = { workspace = true }
 chrono = { workspace = true }
+notify-rust = { workspace = true }
+ureq = { workspace = true }
+serde_json = { workspace = true }
 web-time = { workspace = true }
 
 [target.'cfg(windows)'.build-dependencies]

@@ -1,6 +1,7 @@
 //! Application runtime: configuration, SQLite cache, refresh worker, UI loop and smoke test.
 
 use std::path::Path;
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -10,10 +11,42 @@ use vigil_core::{Asset, DataStatus, INTERVAL_1H, Quote};
 use vigil_persistence::config::{Config, StoredConfig, ValidationIssue};
 use vigil_persistence::ui_state::UiState as SavedUiState;
 use vigil_persistence::{Paths, Store};
-use vigil_service::{Event, Service};
+use vigil_service::{Event, Notifier, Service};
 use vigil_ui::{DetailData, Screen, UiAction, UiState, ViewModel, show};
 
 use crate::icon;
+use crate::notifier::SystemNotifier;
+use crate::update;
+
+/// Seconds an in-app alert toast stays visible.
+const TOAST_SECONDS: i64 = 8;
+
+/// In-app alert toast state with a manual-clock-friendly expiry.
+#[derive(Clone, Debug, PartialEq)]
+struct Toast {
+    lines: Vec<String>,
+    expires_at: i64,
+}
+
+impl Toast {
+    fn from_events(events: &[vigil_core::alerts::AlertEvent], now: i64) -> Option<Self> {
+        if events.is_empty() {
+            return None;
+        }
+        Some(Self {
+            lines: events
+                .iter()
+                .take(5)
+                .map(|event| event.message.clone())
+                .collect(),
+            expires_at: now + TOAST_SECONDS,
+        })
+    }
+
+    fn visible(&self, now: i64) -> bool {
+        now < self.expires_at
+    }
+}
 
 fn now_ts() -> i64 {
     chrono::Utc::now().timestamp()
@@ -184,6 +217,7 @@ pub fn run_smoke(paths: &Paths) -> Result<String, String> {
             last_success_ts,
             version,
             detail: None,
+            status_message: None,
         };
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -238,6 +272,10 @@ pub struct VigilApp {
     bars_generation: u64,
     window_size: egui::Vec2,
     last_window_save: Instant,
+    notifier: Arc<dyn Notifier>,
+    toast: Option<Toast>,
+    status_message: Option<String>,
+    update_rx: Option<Receiver<Result<String, String>>>,
 }
 
 impl VigilApp {
@@ -283,6 +321,10 @@ impl VigilApp {
             bars_generation: 0,
             window_size,
             last_window_save: Instant::now(),
+            notifier: Arc::new(SystemNotifier),
+            toast: None,
+            status_message: None,
+            update_rx: None,
         };
         app.start_service();
         app
@@ -290,13 +332,33 @@ impl VigilApp {
 
     fn start_service(&mut self) {
         self.service = None;
+        // A new service applies the current config: dropped assets lose alert
+        // state, snapshots and cached quotes; alert history keeps their key.
+        let keys: Vec<String> = self
+            .watchlist
+            .iter()
+            .map(|asset| asset.key.clone())
+            .collect();
+        {
+            let mut store = self.store.lock().unwrap_or_else(|err| err.into_inner());
+            if let Err(err) = store.remove_assets_not_in_watchlist(&keys) {
+                log::warn!("removing state for dropped assets failed: {err}");
+            }
+        }
         let assets = self.watchlist.clone();
         let refresh = self.config.general.refresh_seconds;
         let api_key = std::env::var("COINGECKO_API_KEY")
             .ok()
             .filter(|k| !k.trim().is_empty());
         let store = Arc::clone(&self.store);
-        self.service = Some(Service::start(assets, refresh, api_key, store));
+        self.service = Some(Service::start(
+            assets,
+            refresh,
+            api_key,
+            store,
+            self.config.clone(),
+            Some(Arc::clone(&self.notifier)),
+        ));
     }
 
     fn process_events(&mut self) {
@@ -352,6 +414,31 @@ impl VigilApp {
                         };
                     }
                 }
+                Event::Alerts(events) => {
+                    if let Some(toast) = Toast::from_events(&events, now_ts()) {
+                        self.toast = Some(toast);
+                    }
+                }
+            }
+        }
+        if let Some(rx) = &self.update_rx {
+            match rx.try_recv() {
+                Ok(Ok(tag)) => {
+                    self.update_rx = None;
+                    self.status_message = Some(
+                        match update::check_version(env!("CARGO_PKG_VERSION"), &tag) {
+                            Ok(Some(tag)) => format!("Update available: {tag}"),
+                            Ok(None) => "Up to date".to_owned(),
+                            Err(err) => format!("Update check failed: {err}"),
+                        },
+                    );
+                }
+                Ok(Err(err)) => {
+                    self.update_rx = None;
+                    self.status_message = Some(format!("Update check failed: {err}"));
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => self.update_rx = None,
             }
         }
     }
@@ -374,6 +461,65 @@ impl VigilApp {
                 self.ui.lang =
                     vigil_ui::i18n::resolve_language_setting(&self.config.general.language);
             }
+            UiAction::SetNotifications(enabled) => {
+                self.config.general.notifications = enabled;
+                self.settings
+                    .update(|c| c.0.general.notifications = enabled);
+                if let Err(err) = self.settings.flush() {
+                    log::warn!("could not save notification preference: {err}");
+                }
+                self.status_message = None;
+                self.start_service();
+            }
+            UiAction::TestNotification => {
+                self.status_message = Some(match self.notifier.notify("Vigil test notification") {
+                    Ok(()) => "Test notification sent".to_owned(),
+                    Err(err) => format!("Notification test failed: {err}"),
+                });
+            }
+            UiAction::CheckForUpdates => {
+                if self.update_rx.is_none() {
+                    let (tx, rx) = mpsc::channel();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(update::fetch_latest());
+                    });
+                    self.update_rx = Some(rx);
+                    self.status_message = Some("Checking for updates…".to_owned());
+                }
+            }
+        }
+    }
+
+    #[allow(deprecated)]
+    fn render_toast(&mut self, ctx: &egui::Context) {
+        let now = now_ts();
+        let Some(toast) = self.toast.clone() else {
+            return;
+        };
+        if !toast.visible(now) {
+            self.toast = None;
+            return;
+        }
+        let lang = self.ui.lang;
+        let mut dismiss = false;
+        egui::Area::new(egui::Id::new("vigil-alert-toast"))
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_width(420.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(vigil_ui::i18n::tr(lang, "Alerts")).strong());
+                        if ui.button(vigil_ui::i18n::tr(lang, "Dismiss")).clicked() {
+                            dismiss = true;
+                        }
+                    });
+                    for line in &toast.lines {
+                        ui.label(line);
+                    }
+                });
+            });
+        if dismiss || now >= toast.expires_at {
+            self.toast = None;
         }
     }
 
@@ -504,12 +650,14 @@ impl eframe::App for VigilApp {
                         && self.ui.selected_asset.as_deref() == Some(key.as_str()))
                     .then_some(data)
                 }),
+                status_message: self.status_message.as_deref(),
             };
             show(ui, &mut self.ui, &view)
         };
         // Keep craft-settings' debounced save running.
         let _ = self.settings.tick(web_time::Instant::now());
         self.handle_action(action);
+        self.render_toast(&ctx);
         self.persist_ui(false);
         let now = Instant::now();
         if now.duration_since(self.last_window_save) >= Duration::from_secs(1) {
@@ -609,5 +757,25 @@ mod tests {
         let summary = run_smoke(&paths).expect("smoke");
         assert!(summary.contains("vigil smoke test ok"));
         assert!(summary.contains("screens 5"));
+    }
+
+    #[test]
+    fn toast_uses_manual_clock_and_caps_lines() {
+        use vigil_core::alerts::{AlertEvent, AlertRule};
+        let events: Vec<AlertEvent> = (0..7)
+            .map(|i| AlertEvent {
+                asset: format!("A{i}"),
+                rule: AlertRule::PriceAbove,
+                value: None,
+                threshold: 0.0,
+                fired_at: 100,
+                message: format!("line {i}"),
+            })
+            .collect();
+        let toast = Toast::from_events(&events, 1_000).expect("toast");
+        assert_eq!(toast.lines.len(), 5);
+        assert!(toast.visible(1_000 + TOAST_SECONDS - 1));
+        assert!(!toast.visible(1_000 + TOAST_SECONDS));
+        assert!(Toast::from_events(&[], 1_000).is_none());
     }
 }
