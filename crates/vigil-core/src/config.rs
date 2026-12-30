@@ -184,6 +184,45 @@ impl Config {
                     issues.push(issue(name, "RSI thresholds must be between 0 and 100"));
                 }
             }
+            if list.cooldown_minutes == Some(0) {
+                issues.push(issue(name, "cooldown_minutes must be at least 1"));
+            }
+            if list.baseline_max_age_hours == Some(0) {
+                issues.push(issue(name, "baseline_max_age_hours must be at least 1"));
+            }
+        }
+        if self.alerts.cooldown_minutes == Some(0) {
+            issues.push(issue(
+                "alerts.cooldown_minutes",
+                "cooldown_minutes must be at least 1",
+            ));
+        }
+        if self.alerts.baseline_max_age_hours == Some(0) {
+            issues.push(issue(
+                "alerts.baseline_max_age_hours",
+                "baseline_max_age_hours must be at least 1",
+            ));
+        }
+        if let Some(v) = self.alerts.change_threshold_pct
+            && (!v.is_finite() || v <= 0.0)
+        {
+            issues.push(issue(
+                "alerts.change_threshold_pct",
+                "change_threshold_pct must be a positive finite number",
+            ));
+        }
+        if let (Some(high), Some(low)) = (self.alerts.rsi_high, self.alerts.rsi_low)
+            && high <= low
+        {
+            issues.push(issue("alerts", "rsi_high must be greater than rsi_low"));
+        }
+        for value in [self.alerts.rsi_high, self.alerts.rsi_low]
+            .into_iter()
+            .flatten()
+        {
+            if !(0.0..=100.0).contains(&value) {
+                issues.push(issue("alerts", "RSI thresholds must be between 0 and 100"));
+            }
         }
         issues
     }
@@ -356,7 +395,7 @@ pub struct Alerts {
 }
 
 /// Alert defaults for one asset kind.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AlertKind {
     /// Cooldown between firings for the same asset and rule.
@@ -371,19 +410,6 @@ pub struct AlertKind {
     pub first_cycle_baseline: Option<bool>,
     /// Maximum age of the baseline snapshot before it is reset.
     pub baseline_max_age_hours: Option<u32>,
-}
-
-impl Default for AlertKind {
-    fn default() -> Self {
-        Self {
-            cooldown_minutes: Some(120),
-            change_threshold_pct: Some(10.0),
-            rsi_high: Some(80.0),
-            rsi_low: Some(20.0),
-            first_cycle_baseline: Some(true),
-            baseline_max_age_hours: Some(24),
-        }
-    }
 }
 
 /// Per-asset price alert thresholds.

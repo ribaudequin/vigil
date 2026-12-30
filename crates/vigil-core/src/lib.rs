@@ -1,5 +1,6 @@
 //! Vigil domain types and pure helpers. No network, files, clock or threads.
 
+pub mod alerts;
 pub mod analysis;
 pub mod backtest;
 pub mod bars;
