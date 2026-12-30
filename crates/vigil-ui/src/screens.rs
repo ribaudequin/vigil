@@ -470,8 +470,18 @@ fn status_pill(ui: &mut Ui, p: &Palette, lang: Lang, status: DataStatus) {
         .corner_radius(CornerRadius::same(20))
         .inner_margin(Margin::symmetric(12, 5))
         .show(ui, |ui| {
-            let label = format!("● {}", tr(lang, status.label_key()));
-            ui.label(RichText::new(label).size(11.5).color(color));
+            // Draw the dot with the painter: the default egui font has no
+            // U+25CF glyph, so a text bullet renders as a missing-glyph box.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let (dot, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
+                ui.painter().circle_filled(dot.center(), 3.0, color);
+                ui.label(
+                    RichText::new(tr(lang, status.label_key()))
+                        .size(11.5)
+                        .color(color),
+                );
+            });
         });
 }
 
