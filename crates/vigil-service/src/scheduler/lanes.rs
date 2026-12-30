@@ -14,6 +14,7 @@ use vigil_providers::FetchError;
 
 use super::health::{lock_health, provider_ready_at};
 use super::{EventSink, ProviderHealth, emit};
+use crate::alerts::AlertEngine;
 use crate::provider::Provider;
 use crate::{BackfillResult, Event};
 
@@ -216,6 +217,7 @@ pub(crate) struct CryptoLane<P> {
     manual_since: Option<i64>,
     forming: BTreeMap<String, FormingHour>,
     events: Option<Arc<EventSink>>,
+    alerts: AlertEngine,
 }
 
 impl<P: Provider> CryptoLane<P> {
@@ -250,7 +252,13 @@ impl<P: Provider> CryptoLane<P> {
             manual_since: None,
             forming: BTreeMap::new(),
             events,
+            alerts: AlertEngine::disabled(),
         }
+    }
+
+    pub(crate) fn with_alerts(mut self, alerts: AlertEngine) -> Self {
+        self.alerts = alerts;
+        self
     }
 
     pub(crate) fn request_refresh(&mut self, now: i64) {
@@ -307,7 +315,16 @@ impl<P: Provider> CryptoLane<P> {
                         return;
                     }
                     self.record_quotes(now, &outcome.quotes);
+                    if let Some(mut store) = store_lock(&self.store, &self.cancel) {
+                        for quote in &outcome.quotes {
+                            self.alerts.evaluate_quote(&mut store, quote, now);
+                        }
+                    }
+                    let alert_events = self.alerts.finish_cycle();
                     emit(&self.events, Event::Quotes(outcome.quotes));
+                    if !alert_events.is_empty() {
+                        emit(&self.events, Event::Alerts(alert_events));
+                    }
                 }
             }
             Err(err) => {

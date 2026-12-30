@@ -1,6 +1,7 @@
 //! Refresh service: separate crypto and stock lanes, a low-priority job queue for seeds and
 //! explicit backfill, shared SQLite storage and an event channel for the UI.
 
+mod alerts;
 mod provider;
 mod scheduler;
 
@@ -11,9 +12,11 @@ use std::thread::{self};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::Utc;
-use vigil_core::{Asset, Quote};
+use vigil_core::{Asset, Config, Quote};
 use vigil_persistence::Store;
 
+use alerts::AlertEngine;
+pub use alerts::{Notifier, RecordingNotifier, SUMMARY_MAX_LINES};
 use provider::{LiveProvider, Provider};
 use scheduler::{
     CryptoLane, EVENT_QUEUE_CAPACITY, EventSink, LaneConfig, ProviderHealth, StockLane,
@@ -67,6 +70,8 @@ pub enum Event {
     RefreshFailed(String),
     /// A refresh cycle ended (success or failure).
     RefreshFinished,
+    /// Alerts that fired during one refresh cycle (for the in-app toast).
+    Alerts(Vec<vigil_core::alerts::AlertEvent>),
 }
 
 enum CryptoCommand {
@@ -102,6 +107,8 @@ impl Service {
         refresh_secs: u64,
         api_key: Option<String>,
         store: Arc<Mutex<Store>>,
+        alert_config: Config,
+        notifier: Option<Arc<dyn Notifier>>,
     ) -> Self {
         let (event_tx, event_rx) = mpsc::sync_channel::<Event>(EVENT_QUEUE_CAPACITY);
         let (crypto_tx, crypto_rx) = mpsc::channel::<CryptoCommand>();
@@ -112,6 +119,8 @@ impl Service {
         let crypto_health = Arc::new(Mutex::new(ProviderHealth::default()));
         let crypto_store = Arc::clone(&store);
         let stock_store = Arc::clone(&store);
+        let crypto_alerts = AlertEngine::new(&alert_config, notifier.clone());
+        let stock_alerts = AlertEngine::new(&alert_config, notifier);
         let events = Arc::new(EventSink::new(event_tx));
         let crypto_events = Arc::clone(&events);
         let stock_events = events;
@@ -136,7 +145,8 @@ impl Service {
                     jitter_seed(1),
                     Some(crypto_events),
                     now,
-                );
+                )
+                .with_alerts(crypto_alerts);
                 crypto_loop(lane, crypto_rx);
             })
             .ok();
@@ -155,7 +165,8 @@ impl Service {
                     jitter_seed(2),
                     Some(stock_events),
                     now,
-                );
+                )
+                .with_alerts(stock_alerts);
                 stock_loop(lane, stock_rx);
             })
             .ok();

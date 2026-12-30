@@ -20,6 +20,7 @@ use self::lanes::{
     due_at, failure_result, is_cancelled, lock_store, mark_seed, save_bars, seed_done,
     stock_seed_key, store_lock,
 };
+use crate::alerts::AlertEngine;
 use crate::provider::Provider;
 use crate::{BackfillResult, Event};
 
@@ -111,6 +112,7 @@ pub(crate) struct StockLane<P> {
     active_backfill: Option<BackfillPending>,
     last_prune_at: i64,
     events: Option<Arc<EventSink>>,
+    alerts: AlertEngine,
 }
 
 impl<P: Provider> StockLane<P> {
@@ -169,7 +171,13 @@ impl<P: Provider> StockLane<P> {
             active_backfill: None,
             last_prune_at: now.saturating_sub(PRUNE_INTERVAL_SECS),
             events,
+            alerts: AlertEngine::disabled(),
         }
+    }
+
+    pub(crate) fn with_alerts(mut self, alerts: AlertEngine) -> Self {
+        self.alerts = alerts;
+        self
     }
 
     pub(crate) fn request_refresh(&mut self, now: i64) {
@@ -309,6 +317,10 @@ impl<P: Provider> StockLane<P> {
         self.schedule_next_cycle(now);
         if was_active {
             emit(&self.events, Event::RefreshFinished);
+            let alert_events = self.alerts.finish_cycle();
+            if !alert_events.is_empty() {
+                emit(&self.events, Event::Alerts(alert_events));
+            }
         }
     }
 
@@ -345,6 +357,9 @@ impl<P: Provider> StockLane<P> {
                     };
                     if let Err(err) = saved {
                         log::warn!("saving stock quote for {} failed: {err}", asset.key);
+                    }
+                    if let Some(mut store) = store_lock(&self.store, &self.cancel) {
+                        self.alerts.evaluate_quote(&mut store, &quote, now);
                     }
                     emit(&self.events, Event::Quotes(vec![quote]));
                 }
@@ -411,7 +426,14 @@ impl<P: Provider> StockLane<P> {
                     };
                     match saved {
                         Ok(()) => {
+                            if let Some(mut store) = store_lock(&self.store, &self.cancel) {
+                                self.alerts.evaluate_quote(&mut store, &quote, now);
+                            }
+                            let alert_events = self.alerts.finish_cycle();
                             emit(&self.events, Event::Quotes(vec![quote]));
+                            if !alert_events.is_empty() {
+                                emit(&self.events, Event::Alerts(alert_events));
+                            }
                         }
                         Err(err) => {
                             log::warn!("saving seed quote for {} failed: {err}", asset.key);
@@ -1300,5 +1322,52 @@ mod tests {
         assert_eq!(fake.calls().len(), 1);
         lane.tick(now + 60);
         assert_eq!(fake.calls().len(), 2);
+    }
+
+    #[test]
+    fn stock_cycle_batches_alerts_into_one_summary_notification() {
+        use crate::alerts::{AlertEngine, Notifier};
+        use vigil_core::Config;
+        let assets = vec![stock("AAPL"), stock("AMD"), stock("ANT")];
+        let store = store();
+        let now = utc(2026, 1, 5, 15, 0);
+        let fake = FakeProvider::default();
+        for asset in &assets {
+            let mut q = quote(asset, 100.0, now, "yahoo", "USD");
+            q.change_percent_24h = Some(6.0);
+            fake.push_stock(Ok(vigil_providers::YahooOutcome {
+                quote: Some(q),
+                bars: Vec::new(),
+            }));
+        }
+        let mut config = Config::default();
+        config.alerts.first_cycle_baseline = Some(false);
+        config.general.notifications = true;
+        let notifier = Arc::new(crate::alerts::RecordingNotifier::new());
+        let engine = AlertEngine::new(&config, Some(Arc::clone(&notifier) as Arc<dyn Notifier>));
+        let (lane, rx, _) = stock_lane(&fake, store, assets, LaneConfig::test(), now);
+        let mut lane = lane.with_alerts(engine);
+        lane.tick(now);
+        lane.tick(now + 1);
+        lane.tick(now + 2);
+        let events: Vec<Event> = rx.try_iter().collect();
+        let quotes = events
+            .iter()
+            .filter(|event| matches!(event, Event::Quotes(_)))
+            .count();
+        assert_eq!(quotes, 3);
+        let alert_batches: Vec<&Vec<vigil_core::alerts::AlertEvent>> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Alerts(items) => Some(items),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(alert_batches.len(), 1, "one summary per cycle: {events:?}");
+        assert_eq!(alert_batches[0].len(), 3);
+        let sent = notifier.sent();
+        assert_eq!(sent.len(), 1, "one system notification per cycle");
+        assert_eq!(sent[0].lines().count(), 3);
+        assert_eq!(notifier.calls(), 1);
     }
 }
