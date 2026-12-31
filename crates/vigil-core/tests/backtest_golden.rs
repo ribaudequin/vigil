@@ -86,8 +86,11 @@ fn backtest_output_matches_golden_files() {
             std::fs::write(&path, &actual).expect("write golden");
             continue;
         }
+        // Git on Windows may check the golden files out with CRLF; the engine
+        // always writes LF, so normalize the fixture before comparing.
         let expected = std::fs::read_to_string(&path)
-            .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+            .unwrap_or_else(|err| panic!("read {}: {err}", path.display()))
+            .replace("\r\n", "\n");
         assert_eq!(actual, expected, "golden mismatch in {name}");
     }
 }
