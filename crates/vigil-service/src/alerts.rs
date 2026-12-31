@@ -24,6 +24,12 @@ pub trait Notifier: Send + Sync {
     fn notify(&self, summary: &str) -> Result<(), String>;
 }
 
+/// Formats one alert event as a user-facing line in the active language.
+///
+/// The service default uses the stored English `message`; the app injects the
+/// localized formatter so system notifications match the UI language.
+pub type AlertFormatter = Arc<dyn Fn(&AlertEvent) -> String + Send + Sync>;
+
 /// Test double that records summaries and can simulate failures.
 #[derive(Debug, Default)]
 pub struct RecordingNotifier {
@@ -82,6 +88,7 @@ pub(crate) struct AlertEngine {
     settings: BTreeMap<String, ResolvedAlertSettings>,
     notifications: bool,
     notifier: Option<Arc<dyn Notifier>>,
+    formatter: AlertFormatter,
     pending: Option<Pending>,
     cycle_events: Vec<AlertEvent>,
 }
@@ -94,6 +101,7 @@ impl AlertEngine {
             notifications: false,
             pending: None,
             notifier: None,
+            formatter: Arc::new(|event| event.message.clone()),
             cycle_events: Vec::new(),
         }
     }
@@ -105,8 +113,15 @@ impl AlertEngine {
             notifications: config.general.notifications,
             pending: None,
             notifier,
+            formatter: Arc::new(|event| event.message.clone()),
             cycle_events: Vec::new(),
         }
+    }
+
+    /// Replace the default English line formatter with a localized one.
+    pub(crate) fn with_formatter(mut self, formatter: AlertFormatter) -> Self {
+        self.formatter = formatter;
+        self
     }
 
     /// Evaluate one fresh live quote and persist state, history and snapshot.
@@ -222,12 +237,25 @@ impl AlertEngine {
     /// one once) and return the cycle's alert events for the in-app toast.
     pub(crate) fn finish_cycle(&mut self) -> Vec<AlertEvent> {
         let events = std::mem::take(&mut self.cycle_events);
-        let new_lines: Vec<String> = events.iter().map(|event| event.message.clone()).collect();
+        // With notifications off (or no backend) a pending retry stays queued
+        // for when notifications are enabled again; new events still reach the
+        // toast and history.
+        if !self.notifications {
+            return events;
+        }
+        let Some(notifier) = self.notifier.clone() else {
+            return events;
+        };
+        let formatter = Arc::clone(&self.formatter);
+        let new_lines: Vec<String> = events.iter().map(|event| formatter(event)).collect();
         let (mut lines, prior_attempts) = match self.pending.take() {
             Some(pending) => (pending.lines, pending.attempts),
             None => (Vec::new(), 0),
         };
         lines.extend(new_lines);
+        if lines.is_empty() {
+            return events;
+        }
         if lines.len() > SUMMARY_MAX_LINES {
             log::info!(
                 "alert summary truncated: {} more event(s) only in history",
@@ -235,12 +263,6 @@ impl AlertEngine {
             );
             lines.truncate(SUMMARY_MAX_LINES);
         }
-        if !self.notifications || lines.is_empty() {
-            return events;
-        }
-        let Some(notifier) = &self.notifier else {
-            return events;
-        };
         if let Err(err) = notifier.notify(&lines.join("\n")) {
             if prior_attempts == 0 {
                 log::warn!("alert notification failed (will retry once): {err}");
@@ -428,6 +450,56 @@ mod tests {
         // Marked failed: no third attempt on later cycles.
         assert!(engine.finish_cycle().is_empty());
         assert_eq!(notifier.calls(), 2);
+    }
+
+    #[test]
+    fn pending_retry_survives_notifications_being_disabled() {
+        let mut store = Store::open_in_memory().expect("store");
+        let mut config = config_with_btc_threshold(true);
+        config.alerts.first_cycle_baseline = Some(false);
+        let notifier = Arc::new(RecordingNotifier::new());
+        notifier.fail_next(1);
+        let mut engine = engine(&config, Arc::clone(&notifier) as Arc<dyn Notifier>);
+
+        engine.evaluate_quote(&mut store, &quote("BTC", 150.0, None), 1_000);
+        assert_eq!(engine.finish_cycle().len(), 1);
+        assert_eq!(notifier.calls(), 1, "first attempt fails");
+
+        // Turning notifications off keeps the pending retry instead of dropping it.
+        engine.notifications = false;
+        assert!(engine.finish_cycle().is_empty());
+        assert_eq!(notifier.calls(), 1, "no attempt while off");
+
+        // Turning them back on retries and delivers the saved summary.
+        engine.notifications = true;
+        assert!(engine.finish_cycle().is_empty());
+        assert_eq!(notifier.calls(), 2);
+        let sent = notifier.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0], "BTC price 150.00 rose above 100.00");
+        assert!(engine.pending.is_none());
+    }
+
+    #[test]
+    fn summary_lines_use_the_injected_formatter() {
+        let mut store = Store::open_in_memory().expect("store");
+        let mut config = config_with_btc_threshold(true);
+        config.alerts.first_cycle_baseline = Some(false);
+        let notifier = Arc::new(RecordingNotifier::new());
+        let engine = AlertEngine::new(&config, Some(Arc::clone(&notifier) as Arc<dyn Notifier>))
+            .with_formatter(Arc::new(|event| {
+                format!(
+                    "{} PT {} {:.2}",
+                    event.asset,
+                    event.rule.as_str(),
+                    event.threshold
+                )
+            }));
+        let mut engine = engine;
+        engine.evaluate_quote(&mut store, &quote("BTC", 150.0, None), 1_000);
+        assert_eq!(engine.finish_cycle().len(), 1);
+        let sent = notifier.sent();
+        assert_eq!(sent, vec!["BTC PT price_above 100.00".to_owned()]);
     }
 
     #[test]

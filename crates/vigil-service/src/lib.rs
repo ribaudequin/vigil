@@ -16,7 +16,7 @@ use vigil_core::{Asset, Config, Quote};
 use vigil_persistence::Store;
 
 use alerts::AlertEngine;
-pub use alerts::{Notifier, RecordingNotifier, SUMMARY_MAX_LINES};
+pub use alerts::{AlertFormatter, Notifier, RecordingNotifier, SUMMARY_MAX_LINES};
 use provider::{LiveProvider, Provider};
 use scheduler::{
     CryptoLane, EVENT_QUEUE_CAPACITY, EventSink, LaneConfig, ProviderHealth, StockLane,
@@ -109,6 +109,7 @@ impl Service {
         store: Arc<Mutex<Store>>,
         alert_config: Config,
         notifier: Option<Arc<dyn Notifier>>,
+        formatter: Option<AlertFormatter>,
     ) -> Self {
         let (event_tx, event_rx) = mpsc::sync_channel::<Event>(EVENT_QUEUE_CAPACITY);
         let (crypto_tx, crypto_rx) = mpsc::channel::<CryptoCommand>();
@@ -119,8 +120,11 @@ impl Service {
         let crypto_health = Arc::new(Mutex::new(ProviderHealth::default()));
         let crypto_store = Arc::clone(&store);
         let stock_store = Arc::clone(&store);
-        let crypto_alerts = AlertEngine::new(&alert_config, notifier.clone());
-        let stock_alerts = AlertEngine::new(&alert_config, notifier);
+        let format_line: AlertFormatter =
+            formatter.unwrap_or_else(|| Arc::new(|event| event.message.clone()));
+        let crypto_alerts = AlertEngine::new(&alert_config, notifier.clone())
+            .with_formatter(Arc::clone(&format_line));
+        let stock_alerts = AlertEngine::new(&alert_config, notifier).with_formatter(format_line);
         let events = Arc::new(EventSink::new(event_tx));
         let crypto_events = Arc::clone(&events);
         let stock_events = events;

@@ -1,6 +1,7 @@
 //! Application runtime: configuration, SQLite cache, refresh worker, UI loop and smoke test.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -41,7 +42,7 @@ impl Toast {
             lines: events
                 .iter()
                 .take(5)
-                .map(|event| alert_line(lang, event))
+                .map(|event| vigil_ui::i18n::alert_line(lang, event))
                 .collect(),
             expires_at: now + TOAST_SECONDS,
         })
@@ -50,30 +51,6 @@ impl Toast {
     fn visible(&self, now: i64) -> bool {
         now < self.expires_at
     }
-}
-
-/// Localized toast sentence built from the event structure; the stored English
-/// message remains the fallback for unknown kinds.
-fn alert_line(lang: vigil_ui::i18n::Lang, event: &vigil_core::alerts::AlertEvent) -> String {
-    use vigil_core::alerts::AlertRule;
-    let template = match event.rule {
-        AlertRule::PriceAbove => "{asset} price {value} rose above {threshold}",
-        AlertRule::PriceBelow => "{asset} price {value} fell below {threshold}",
-        AlertRule::PercentChangeAbs => "{asset} 24h change {value}% reached {threshold}%",
-        AlertRule::RsiHigh => "{asset} RSI {value} reached {threshold}",
-        AlertRule::RsiLow => "{asset} RSI {value} dropped to {threshold}",
-    };
-    let number = |value: f64| match event.rule {
-        AlertRule::RsiHigh | AlertRule::RsiLow => format!("{value:.1}"),
-        _ => format!("{value:.2}"),
-    };
-    vigil_ui::i18n::tr(lang, template)
-        .replace("{asset}", &event.asset)
-        .replace("{threshold}", &number(event.threshold))
-        .replace(
-            "{value}",
-            &event.value.map(number).unwrap_or_else(|| "—".to_owned()),
-        )
 }
 
 fn now_ts() -> i64 {
@@ -302,6 +279,8 @@ pub struct VigilApp {
     window_size: egui::Vec2,
     last_window_save: Instant,
     notifier: Arc<dyn Notifier>,
+    /// Shared with the service so system notifications follow the UI language.
+    lang_pt: Arc<AtomicBool>,
     toast: Option<Toast>,
     notification_status: Option<String>,
     update_status: Option<String>,
@@ -331,6 +310,7 @@ impl VigilApp {
         };
         vigil_ui::apply_theme(&cc.egui_ctx);
         let watchlist = config.watchlist();
+        let lang_pt = Arc::new(AtomicBool::new(ui.lang == vigil_ui::i18n::Lang::PtPt));
         let mut app = Self {
             paths,
             settings,
@@ -352,6 +332,7 @@ impl VigilApp {
             window_size,
             last_window_save: Instant::now(),
             notifier: Arc::new(SystemNotifier),
+            lang_pt,
             toast: None,
             notification_status: None,
             update_status: None,
@@ -382,6 +363,15 @@ impl VigilApp {
             .ok()
             .filter(|k| !k.trim().is_empty());
         let store = Arc::clone(&self.store);
+        let lang_pt = Arc::clone(&self.lang_pt);
+        let formatter: vigil_service::AlertFormatter = Arc::new(move |event| {
+            let lang = if lang_pt.load(Ordering::Relaxed) {
+                vigil_ui::i18n::Lang::PtPt
+            } else {
+                vigil_ui::i18n::Lang::En
+            };
+            vigil_ui::i18n::alert_line(lang, event)
+        });
         self.service = Some(Service::start(
             assets,
             refresh,
@@ -389,6 +379,7 @@ impl VigilApp {
             store,
             self.config.clone(),
             Some(Arc::clone(&self.notifier)),
+            Some(formatter),
         ));
     }
 
@@ -494,6 +485,10 @@ impl VigilApp {
                 }
                 self.ui.lang =
                     vigil_ui::i18n::resolve_language_setting(&self.config.general.language);
+                self.lang_pt.store(
+                    self.ui.lang == vigil_ui::i18n::Lang::PtPt,
+                    Ordering::Relaxed,
+                );
             }
             UiAction::SetNotifications(enabled) => {
                 self.config.general.notifications = enabled;

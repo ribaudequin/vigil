@@ -10,7 +10,9 @@ use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
-use vigil_core::{Asset, AssetKind, Bar, Market, normalize_key, resample_complete_15m_to_1h};
+use vigil_core::{
+    Asset, AssetKind, Bar, Market, Quote, normalize_key, resample_complete_15m_to_1h,
+};
 use vigil_persistence::Store;
 use vigil_providers::YahooRequest;
 
@@ -29,6 +31,10 @@ pub(crate) use health::ProviderHealth;
 
 /// Capacity of the worker-to-UI event channel.
 pub(crate) const EVENT_QUEUE_CAPACITY: usize = 256;
+
+/// Maximum age of a seed quote accepted for alert evaluation. A closed market
+/// returns the last session's quote, which must not drive alert state.
+const SEED_QUOTE_MAX_AGE_SECS: i64 = 3_600;
 
 /// Bounded event sender shared by the lanes and the job queue.
 ///
@@ -113,6 +119,11 @@ pub(crate) struct StockLane<P> {
     last_prune_at: i64,
     events: Option<Arc<EventSink>>,
     alerts: AlertEngine,
+}
+
+/// True when the quote timestamp is known and recent enough to drive alerts.
+fn quote_is_fresh(quote: &Quote, now: i64) -> bool {
+    quote.quote_ts > 0 && now.saturating_sub(quote.quote_ts) <= SEED_QUOTE_MAX_AGE_SECS
 }
 
 impl<P: Provider> StockLane<P> {
@@ -428,10 +439,17 @@ impl<P: Provider> StockLane<P> {
                     };
                     match saved {
                         Ok(()) => {
-                            if let Some(mut store) = store_lock(&self.store, &self.cancel) {
-                                self.alerts.evaluate_quote(&mut store, &quote, now);
-                            }
-                            let alert_events = self.alerts.finish_cycle();
+                            // Seed quotes for a closed market can be the last
+                            // session's price; skip alerts on stale quotes.
+                            let fresh = quote_is_fresh(&quote, now);
+                            let alert_events = if fresh {
+                                if let Some(mut store) = store_lock(&self.store, &self.cancel) {
+                                    self.alerts.evaluate_quote(&mut store, &quote, now);
+                                }
+                                self.alerts.finish_cycle()
+                            } else {
+                                Vec::new()
+                            };
                             emit(&self.events, Event::Quotes(vec![quote]));
                             if !alert_events.is_empty() {
                                 emit(&self.events, Event::Alerts(alert_events));
@@ -1324,6 +1342,55 @@ mod tests {
         assert_eq!(fake.calls().len(), 1);
         lane.tick(now + 60);
         assert_eq!(fake.calls().len(), 2);
+    }
+
+    #[test]
+    fn stale_seed_quote_is_stored_but_does_not_drive_alerts() {
+        use crate::alerts::{AlertEngine, Notifier};
+        use vigil_core::Config;
+        use vigil_core::config::AssetAlert;
+        let asset = stock("AAPL");
+        let store = store();
+        let now = utc(2026, 1, 5, 15, 0);
+        let fake = FakeProvider::default();
+        // First cycle: fresh quote below the threshold, so no alert fires.
+        fake.push_stock(Ok(vigil_providers::YahooOutcome {
+            quote: Some(quote(&asset, 90.0, now, "yahoo", "USD")),
+            bars: Vec::new(),
+        }));
+        // Seed job: quote two hours old (closed-market last price) above the threshold.
+        fake.push_stock(Ok(vigil_providers::YahooOutcome {
+            quote: Some(quote(&asset, 150.0, now - 7_200, "yahoo", "USD")),
+            bars: Vec::new(),
+        }));
+        let mut config = Config::default();
+        config.alerts.first_cycle_baseline = Some(false);
+        config.general.notifications = true;
+        config.alerts.asset.push(AssetAlert {
+            key: "AAPL".to_owned(),
+            price_above: Some(100.0),
+            price_below: None,
+        });
+        let notifier = Arc::new(crate::alerts::RecordingNotifier::new());
+        let engine = AlertEngine::new(&config, Some(Arc::clone(&notifier) as Arc<dyn Notifier>));
+        let (lane, _rx, _) = stock_lane(&fake, store.clone(), vec![asset], LaneConfig::test(), now);
+        let mut lane = lane.with_alerts(engine);
+        lane.tick(now);
+        lane.tick(now + 1);
+        let guard = lock_store(&store);
+        assert!(
+            guard.load_alert_history(50).expect("history").is_empty(),
+            "stale seed quote must not fire an alert"
+        );
+        let state = guard.load_alert_state("AAPL").expect("state");
+        assert!(
+            state
+                .iter()
+                .all(|(kind, active, _)| kind != "price_above" || !*active),
+            "stale seed quote must not make the rule active: {state:?}"
+        );
+        drop(guard);
+        assert!(notifier.sent().is_empty());
     }
 
     #[test]

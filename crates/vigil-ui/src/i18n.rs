@@ -58,6 +58,32 @@ pub fn tr(lang: Lang, source: &str) -> &str {
     }
 }
 
+/// Localized sentence for one alert event, built from its structured fields.
+///
+/// Unknown future kinds do not exist in v1: every [`vigil_core::alerts::AlertRule`]
+/// has a catalog row. The stored English `message` stays the history fallback.
+pub fn alert_line(lang: Lang, event: &vigil_core::alerts::AlertEvent) -> String {
+    use vigil_core::alerts::AlertRule;
+    let template = match event.rule {
+        AlertRule::PriceAbove => "{asset} price {value} rose above {threshold}",
+        AlertRule::PriceBelow => "{asset} price {value} fell below {threshold}",
+        AlertRule::PercentChangeAbs => "{asset} 24h change {value}% reached {threshold}%",
+        AlertRule::RsiHigh => "{asset} RSI {value} reached {threshold}",
+        AlertRule::RsiLow => "{asset} RSI {value} dropped to {threshold}",
+    };
+    let number = |value: f64| match event.rule {
+        AlertRule::RsiHigh | AlertRule::RsiLow => format!("{value:.1}"),
+        _ => format!("{value:.2}"),
+    };
+    tr(lang, template)
+        .replace("{asset}", &event.asset)
+        .replace("{threshold}", &number(event.threshold))
+        .replace(
+            "{value}",
+            &event.value.map(number).unwrap_or_else(|| "—".to_owned()),
+        )
+}
+
 /// Catalog problems found while parsing embedded tables (used by tests and xtask).
 pub fn catalog_problems() -> Vec<String> {
     catalogs().check_all()
@@ -112,5 +138,25 @@ mod tests {
             Lang::En
         );
         assert_eq!(resolve_system_language(|_| None), Lang::En);
+    }
+
+    #[test]
+    fn alert_line_localizes_known_kinds() {
+        let event = vigil_core::alerts::AlertEvent {
+            asset: "BTC".to_owned(),
+            rule: vigil_core::alerts::AlertRule::PriceAbove,
+            value: Some(101.0),
+            threshold: 100.0,
+            fired_at: 1_000,
+            message: "BTC price 101.00 rose above 100.00".to_owned(),
+        };
+        assert_eq!(
+            alert_line(Lang::En, &event),
+            "BTC price 101.00 rose above 100.00"
+        );
+        assert_eq!(
+            alert_line(Lang::PtPt, &event),
+            "BTC preço 101.00 subiu acima de 100.00"
+        );
     }
 }

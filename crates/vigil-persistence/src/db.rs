@@ -1318,6 +1318,41 @@ mod tests {
     }
 
     #[test]
+    fn alert_history_and_state_survive_reopen() {
+        use vigil_core::alerts::{AlertEvent, AlertRule};
+        let db = TempDb::new("restart");
+        {
+            let mut store = Store::open(&db.path).expect("open");
+            store
+                .insert_alerts(&[AlertEvent {
+                    asset: "BTC".to_owned(),
+                    rule: AlertRule::PriceAbove,
+                    value: Some(101.0),
+                    threshold: 100.0,
+                    fired_at: 1_500,
+                    message: "BTC price 101.00 rose above 100.00".to_owned(),
+                }])
+                .expect("insert alerts");
+            store
+                .save_alert_state("BTC", "price_above", true, Some(1_500))
+                .expect("state");
+        }
+        // New store on the same file: simulates an app restart.
+        let store = Store::open(&db.path).expect("reopen");
+        let history = store.load_alert_history(50).expect("history");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].asset, "BTC");
+        assert_eq!(history[0].kind, "price_above");
+        assert_eq!(history[0].value, Some(101.0));
+        assert_eq!(history[0].threshold_value, Some(100.0));
+        assert_eq!(history[0].ts, 1_500);
+        assert_eq!(
+            store.load_alert_state("BTC").expect("state"),
+            vec![("price_above".to_owned(), true, Some(1_500))]
+        );
+    }
+
+    #[test]
     fn migration_from_v1_adds_indexes_and_keeps_data() {
         let db = TempDb::new("migrate-v1");
         {
