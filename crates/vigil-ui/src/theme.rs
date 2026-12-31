@@ -223,6 +223,15 @@ pub fn card_frame(p: &Palette) -> egui::Frame {
         .inner_margin(egui::Margin::same(20))
 }
 
+/// Compact dashboard card frame: radius 14, 16 px padding, 1 px border.
+pub fn card_frame_compact(p: &Palette) -> egui::Frame {
+    egui::Frame::new()
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(egui::Margin::same(16))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

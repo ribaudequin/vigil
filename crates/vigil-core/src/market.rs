@@ -33,6 +33,17 @@ pub struct MarketState {
     pub next_close: DateTime<Utc>,
 }
 
+/// Display-ready session state for the market bar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionInfo {
+    /// Whether the market is in its regular session now.
+    pub is_open: bool,
+    /// Next open (when closed) or next close (when open), exchange local time as `HH:MM`.
+    pub change_local: String,
+    /// Short zone label: `ET` for US, `WET` or `WEST` for Lisbon.
+    pub zone: String,
+}
+
 impl Market {
     /// Market for an asset kind; crypto trades continuously and has no session.
     pub const fn for_kind(kind: AssetKind) -> Option<Self> {
@@ -101,6 +112,26 @@ impl Market {
         let local_date = now.with_timezone(&self.timezone()).date_naive();
         self.session_bounds(local_date)
             .is_some_and(|(open, close)| open <= now && now < close)
+    }
+
+    /// Session state with the next transition formatted in exchange local time.
+    pub fn session_info(self, now: DateTime<Utc>) -> SessionInfo {
+        let state = self.state(now);
+        let at = if state.is_open {
+            state.next_close
+        } else {
+            state.next_open
+        };
+        let local = at.with_timezone(&self.timezone());
+        let zone = match self {
+            Self::Us => "ET".to_owned(),
+            Self::EuronextLisbon => local.format("%Z").to_string(),
+        };
+        SessionInfo {
+            is_open: state.is_open,
+            change_local: local.format("%H:%M").to_string(),
+            zone,
+        }
     }
 
     /// Session state and next transitions at `now`.
@@ -472,5 +503,28 @@ mod tests {
         assert_eq!(state.next_open, utc(2025, 12, 26, 8, 0));
         assert_eq!(state.next_close, utc(2025, 12, 26, 16, 30));
         assert!(Market::EuronextLisbon.is_open(utc(2025, 12, 24, 14, 4)));
+    }
+
+    #[test]
+    fn session_info_formats_local_transition() {
+        // US open at 12:00 EST on a regular Monday: closes at 16:00 ET.
+        let info = Market::Us.session_info(utc(2025, 12, 1, 17, 0));
+        assert!(info.is_open);
+        assert_eq!(info.change_local, "16:00");
+        assert_eq!(info.zone, "ET");
+        // US closed on Saturday: next open is Monday 09:30 ET.
+        let info = Market::Us.session_info(utc(2025, 12, 6, 12, 0));
+        assert!(!info.is_open);
+        assert_eq!(info.change_local, "09:30");
+        assert_eq!(info.zone, "ET");
+        // Lisbon open in winter (WET) closes at 16:30; in summer (WEST) also 16:30 local.
+        let info = Market::EuronextLisbon.session_info(utc(2025, 12, 1, 10, 0));
+        assert!(info.is_open);
+        assert_eq!(info.change_local, "16:30");
+        assert_eq!(info.zone, "WET");
+        let info = Market::EuronextLisbon.session_info(utc(2025, 7, 1, 10, 0));
+        assert!(info.is_open);
+        assert_eq!(info.change_local, "16:30");
+        assert_eq!(info.zone, "WEST");
     }
 }

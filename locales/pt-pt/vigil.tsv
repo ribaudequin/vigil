@@ -128,3 +128,25 @@
 	Last 30 days history · rules edited in config.toml	Histórico dos últimos 30 dias · regras editáveis em config.toml
 	Data provided by CoinGecko · Yahoo Finance (15 min delay in Lisbon)	Dados fornecidos por CoinGecko · Yahoo Finance (atraso de 15 min em Lisboa).
 	Not financial advice	Não é aconselhamento financeiro
+	NEW YORK	NOVA IORQUE
+	LISBON	LISBOA
+	WATCHLIST	LISTA
+	Open	Aberta
+	Closed	Fechada
+	closes	fecha
+	opens	abre
+	15 MIN DELAY	ATRASO 15 MIN
+	assets	ativos
+	crypto	cripto
+	stocks	ações
+	Stale	Desatualizado
+	Cards	Cartões
+	Table	Tabela
+	CRYPTO	CRIPTO
+	US	EUA
+	BUY	COMPRA
+	SELL	VENDA
+	HOLD	MANTER
+	Edit watchlist	Editar lista
+	A watchlist lives in config.toml. Reload it in Settings.	A lista vive em config.toml. Recarregue-a na Configuração.
+	No visual editor in this version.	Sem editor visual nesta versão.

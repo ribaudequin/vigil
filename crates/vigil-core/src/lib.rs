@@ -16,7 +16,7 @@ pub use analysis::{
 };
 pub use bars::resample_complete_15m_to_1h;
 pub use config::{Config, ValidationIssue};
-pub use market::{Market, MarketState};
+pub use market::{Market, MarketState, SessionInfo};
 pub use risk::RiskContext;
 
 /// Application identifier used for folders, settings and the window.

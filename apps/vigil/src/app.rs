@@ -8,12 +8,12 @@ use std::time::{Duration, Instant};
 
 use craft::egui;
 use craft::settings::{Location, OpenOptions, SettingsStore};
-use vigil_core::{Asset, DataStatus, INTERVAL_1H, Quote};
+use vigil_core::{Asset, DataStatus, INTERVAL_1H, Market, Quote};
 use vigil_persistence::config::{Config, StoredConfig, ValidationIssue};
 use vigil_persistence::ui_state::UiState as SavedUiState;
 use vigil_persistence::{Paths, Store};
 use vigil_service::{Event, Notifier, Service};
-use vigil_ui::{DetailData, Screen, UiAction, UiState, ViewModel, show};
+use vigil_ui::{AssetSummary, DetailData, Screen, UiAction, UiState, ViewModel, show};
 
 use crate::icon;
 use crate::notifier::SystemNotifier;
@@ -21,6 +21,9 @@ use crate::update;
 
 /// Seconds an in-app alert toast stays visible.
 const TOAST_SECONDS: i64 = 8;
+
+/// Hourly closes kept for each dashboard card sparkline.
+const CARD_SPARKLINE_POINTS: usize = 64;
 
 /// In-app alert toast state with a manual-clock-friendly expiry.
 #[derive(Clone, Debug, PartialEq)]
@@ -202,6 +205,7 @@ pub fn run_smoke(paths: &Paths) -> Result<String, String> {
     };
     let version = env!("CARGO_PKG_VERSION");
 
+    let now = chrono::Utc::now();
     let ctx = egui::Context::default();
     vigil_ui::apply_theme(&ctx);
     let mut rendered = 0usize;
@@ -222,6 +226,9 @@ pub fn run_smoke(paths: &Paths) -> Result<String, String> {
             last_success_ts,
             version,
             detail: None,
+            summaries: &[],
+            us_session: Market::Us.session_info(now),
+            lisbon_session: Market::EuronextLisbon.session_info(now),
             notification_status: None,
             update_status: None,
         };
@@ -276,6 +283,10 @@ pub struct VigilApp {
     detail: Option<(String, u64, DetailData)>,
     /// Bumped when stored bars may have changed (bar events and config reload).
     bars_generation: u64,
+    /// Per-asset card summaries (sparkline closes, RSI, signal) from cached 1h bars.
+    summaries: Vec<AssetSummary>,
+    /// Bars generation the summaries were built from.
+    summaries_generation: Option<u64>,
     window_size: egui::Vec2,
     last_window_save: Instant,
     notifier: Arc<dyn Notifier>,
@@ -329,6 +340,8 @@ impl VigilApp {
             persisted_ui: saved,
             detail: None,
             bars_generation: 0,
+            summaries: Vec::new(),
+            summaries_generation: None,
             window_size,
             last_window_save: Instant::now(),
             notifier: Arc::new(SystemNotifier),
@@ -611,6 +624,42 @@ impl VigilApp {
         log::info!("configuration reloaded");
     }
 
+    /// Rebuild the per-asset card summaries when the watchlist or stored bars change.
+    fn ensure_summaries(&mut self) {
+        if self.summaries_generation == Some(self.bars_generation) {
+            return;
+        }
+        let store = self.store.lock().unwrap_or_else(|err| err.into_inner());
+        let mut summaries = Vec::with_capacity(self.watchlist.len());
+        for asset in &self.watchlist {
+            let bars = match store.load_bars(&asset.key, INTERVAL_1H) {
+                Ok(bars) => bars,
+                Err(err) => {
+                    log::warn!("loading 1h bars for {} failed: {err}", asset.key);
+                    Vec::new()
+                }
+            };
+            let data = DetailData::from_bars(&bars);
+            // Drop non-finite closes so a bad bar cannot break the sparkline.
+            let closes: Vec<f64> = data
+                .closes
+                .iter()
+                .copied()
+                .filter(|value| value.is_finite())
+                .collect();
+            let skip = closes.len().saturating_sub(CARD_SPARKLINE_POINTS);
+            summaries.push(AssetSummary {
+                key: asset.key.clone(),
+                closes: closes[skip..].to_vec(),
+                rsi: data.indicators.rsi.filter(|value| value.is_finite()),
+                signal: data.indicators.signal.map(|signal| signal.label),
+            });
+        }
+        drop(store);
+        self.summaries = summaries;
+        self.summaries_generation = Some(self.bars_generation);
+    }
+
     /// Load the completed 1h bars of the selected Detail asset when missing or stale.
     fn ensure_detail(&mut self) {
         if self.ui.screen != Screen::Detail {
@@ -672,7 +721,9 @@ impl eframe::App for VigilApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.process_events();
+        self.ensure_summaries();
         self.ensure_detail();
+        let now = chrono::Utc::now();
         let size = ctx.content_rect().size();
         if size.x >= 1.0 && size.y >= 1.0 {
             self.window_size = size;
@@ -698,6 +749,9 @@ impl eframe::App for VigilApp {
                         && self.ui.selected_asset.as_deref() == Some(key.as_str()))
                     .then_some(data)
                 }),
+                summaries: &self.summaries,
+                us_session: Market::Us.session_info(now),
+                lisbon_session: Market::EuronextLisbon.session_info(now),
                 notification_status: self.notification_status.as_deref(),
                 update_status: self.update_status.as_deref(),
             };
