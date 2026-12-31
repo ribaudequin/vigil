@@ -248,6 +248,8 @@ pub struct ViewModel<'a> {
     pub us_session: SessionInfo,
     /// Euronext Lisbon session at render time.
     pub lisbon_session: SessionInfo,
+    /// Seconds until the next scheduled refresh, if the service is running.
+    pub next_refresh_secs: Option<u64>,
     /// Result of the last "Test notification" action, shown in Settings.
     pub notification_status: Option<&'a str>,
     /// Result of the last update check, shown in Settings.
@@ -465,22 +467,7 @@ fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, screen: Screen, colo
                 stroke,
             ));
         }
-        Screen::Alerts => {
-            painter.add(egui::Shape::line(
-                vec![
-                    pt(2.5, 12.5),
-                    pt(4.5, 10.5),
-                    pt(4.5, 6.0),
-                    pt(8.0, 2.5),
-                    pt(11.5, 6.0),
-                    pt(11.5, 10.5),
-                    pt(13.5, 12.5),
-                    pt(2.5, 12.5),
-                ],
-                stroke,
-            ));
-            painter.circle_filled(pt(8.0, 14.5), 1.0, color);
-        }
+        Screen::Alerts => draw_bell_icon(painter, rect, color),
         Screen::Settings => {
             for (y, knob) in [(3.5, 10.5), (8.0, 5.0), (12.5, 11.5)] {
                 painter.line_segment([pt(1.0, y), pt(15.0, y)], stroke);
@@ -493,6 +480,140 @@ fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, screen: Screen, colo
             painter.line_segment([pt(8.0, 7.2), pt(8.0, 11.5)], stroke);
         }
     }
+}
+
+/// Bell outline used by the Alerts nav item and the header bell button.
+fn draw_bell_icon(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    let o = rect.min;
+    let scale = rect.width() / 16.0;
+    let pt = |x: f32, y: f32| egui::pos2(o.x + x * scale, o.y + y * scale);
+    painter.add(egui::Shape::line(
+        vec![
+            pt(2.5, 12.5),
+            pt(4.5, 10.5),
+            pt(4.5, 6.0),
+            pt(8.0, 2.5),
+            pt(11.5, 6.0),
+            pt(11.5, 10.5),
+            pt(13.5, 12.5),
+            pt(2.5, 12.5),
+        ],
+        stroke,
+    ));
+    painter.circle_filled(pt(8.0, 14.5), scale, color);
+}
+
+/// Two circular arrows for the "Next update" pill.
+fn draw_refresh_icon(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
+    let c = rect.center();
+    let r = 3.8;
+    let stroke = Stroke::new(1.4, color);
+    let arc = |a0: f32, a1: f32| -> Vec<egui::Pos2> {
+        (0..=12)
+            .map(|i| {
+                let a = a0 + (a1 - a0) * i as f32 / 12.0;
+                egui::pos2(c.x + r * a.cos(), c.y + r * a.sin())
+            })
+            .collect()
+    };
+    painter.add(egui::Shape::line(arc(-1.2, 1.9), stroke));
+    painter.add(egui::Shape::line(
+        arc(std::f32::consts::PI - 1.2, std::f32::consts::PI + 1.9),
+        stroke,
+    ));
+    for angle in [1.9_f32, std::f32::consts::PI + 1.9] {
+        let tip = egui::pos2(c.x + r * angle.cos(), c.y + r * angle.sin());
+        let tx = -angle.sin();
+        let ty = angle.cos();
+        let back = egui::pos2(tip.x - tx * 3.2, tip.y - ty * 3.2);
+        let nx = -ty * 2.2;
+        let ny = tx * 2.2;
+        painter.line_segment([tip, egui::pos2(back.x + nx, back.y + ny)], stroke);
+        painter.line_segment([tip, egui::pos2(back.x - nx, back.y - ny)], stroke);
+    }
+}
+
+/// Seconds as `MM:SS`, or `HH:MM:SS` when the interval is longer than an hour.
+fn format_countdown(secs: u64) -> String {
+    let minutes = secs / 60;
+    let seconds = secs % 60;
+    if minutes >= 60 {
+        format!("{:02}:{:02}:{:02}", minutes / 60, minutes % 60, seconds)
+    } else {
+        format!("{minutes:02}:{seconds:02}")
+    }
+}
+
+fn next_update_pill(ui: &mut Ui, p: &Palette, lang: Lang, secs: u64, compact: bool) {
+    let response = egui::Frame::new()
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            // The header row is right-to-left, so add the contents in reverse
+            // to show: refresh icon, "Next update" caption, countdown.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                ui.label(
+                    RichText::new(format_countdown(secs))
+                        .font(mono_medium(11.0))
+                        .color(p.text),
+                );
+                if !compact {
+                    ui.label(
+                        RichText::new(tr(lang, "Next update"))
+                            .font(sans(11.0))
+                            .color(p.text_muted),
+                    );
+                }
+                let (icon, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                draw_refresh_icon(ui.painter(), icon, p.text_muted);
+            });
+        })
+        .response;
+    // The caption is hidden on narrow windows; keep the meaning in a tooltip.
+    response.on_hover_text(tr(lang, "Next update"));
+}
+
+fn bell_button(ui: &mut Ui, p: &Palette, lang: Lang, active: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+    let hovered = response.hovered();
+    let radius = CornerRadius::same(10);
+    ui.painter()
+        .rect_filled(rect, radius, if hovered { p.raised } else { p.surface });
+    let focused = response.has_focus();
+    let border = if active { p.accent } else { p.border };
+    ui.painter()
+        .rect_stroke(rect, radius, Stroke::new(1.0, border), StrokeKind::Inside);
+    if focused {
+        ui.painter()
+            .rect_stroke(rect, radius, Stroke::new(2.0, p.accent), StrokeKind::Inside);
+    }
+    let color = if active {
+        p.accent
+    } else if hovered {
+        p.text
+    } else {
+        p.text_muted
+    };
+    draw_bell_icon(
+        ui.painter(),
+        egui::Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
+        color,
+    );
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr(lang, "Alerts")));
+    let keyboard = focused
+        && ui.input(|input| {
+            input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space)
+        });
+    let clicked = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tr(lang, "Alerts"))
+        .clicked();
+    clicked || keyboard
 }
 
 fn header(
@@ -511,6 +632,9 @@ fn header(
                 .inner_margin(Margin::symmetric(24, 18)),
         )
         .show(ui, |ui| {
+            // Hide the "Next update" caption on narrow windows to keep the header on one row.
+            let compact = ui.available_width() < 900.0;
+            let mut open_alerts = false;
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
@@ -549,8 +673,19 @@ fn header(
                     }
                     ui.add_space(8.0);
                     status_pill(ui, p, lang, view.status);
+                    ui.add_space(8.0);
+                    if bell_button(ui, p, lang, state.screen == Screen::Alerts) {
+                        open_alerts = true;
+                    }
+                    if let Some(secs) = view.next_refresh_secs {
+                        ui.add_space(8.0);
+                        next_update_pill(ui, p, lang, secs, compact);
+                    }
                 });
             });
+            if open_alerts {
+                state.screen = Screen::Alerts;
+            }
         });
 }
 
@@ -2320,6 +2455,7 @@ mod tests {
                 change_local: "16:30".to_owned(),
                 zone: "WET".to_owned(),
             },
+            next_refresh_secs: None,
             notification_status: None,
             update_status: None,
         }
@@ -2440,6 +2576,31 @@ mod tests {
         assert!(joined.contains("RSI 58"), "{joined}");
         assert!(joined.contains("Edit watchlist"), "{joined}");
         assert!(joined.contains("+2.84%"), "{joined}");
+        assert!(!joined.contains("Next update"), "{joined}");
+    }
+
+    #[test]
+    fn header_shows_next_update_countdown_and_bell() {
+        let config = Config::default();
+        let watchlist = config.watchlist();
+        let view = ViewModel {
+            next_refresh_secs: Some(42),
+            ..detail_view(&config, &watchlist, None)
+        };
+        let mut state = UiState::from_parts("dashboard", "cards", "en", "en", None);
+        let texts = render(&mut state, &view);
+        let joined = texts.join("\n");
+        assert!(joined.contains("Next update"), "{joined}");
+        assert!(joined.contains("00:42"), "{joined}");
+        let mut state = UiState::from_parts("dashboard", "cards", "pt-pt", "pt-pt", None);
+        let texts = render(&mut state, &view);
+        let joined = texts.join("\n");
+        assert!(joined.contains("Próxima atualização"), "{joined}");
+        assert!(joined.contains("00:42"), "{joined}");
+        assert_eq!(format_countdown(0), "00:00");
+        assert_eq!(format_countdown(59), "00:59");
+        assert_eq!(format_countdown(600), "10:00");
+        assert_eq!(format_countdown(3_600), "01:00:00");
     }
 
     #[test]

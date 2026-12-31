@@ -208,9 +208,19 @@ pub fn apply_theme(ctx: &egui::Context) {
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(12.0, 7.0);
     style.spacing.window_margin = egui::Margin::same(16);
-    // Use the dark widget fills for the scroll handle instead of the bright text colour.
-    style.spacing.scroll.foreground_color = false;
-    style.spacing.scroll.floating_width = 4.0;
+    // Thin overlay scroll bars: nearly invisible over the content and wider only
+    // while the pointer is on the bar.
+    let scroll = &mut style.spacing.scroll;
+    scroll.floating = true;
+    scroll.foreground_color = true;
+    scroll.floating_width = 2.0;
+    scroll.bar_width = 6.0;
+    scroll.dormant_background_opacity = 0.0;
+    scroll.active_background_opacity = 0.0;
+    scroll.interact_background_opacity = 0.20;
+    scroll.dormant_handle_opacity = 0.0;
+    scroll.active_handle_opacity = 0.25;
+    scroll.interact_handle_opacity = 0.55;
     ctx.set_style_of(Theme::Dark, style);
 }
 

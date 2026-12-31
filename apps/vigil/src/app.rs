@@ -229,6 +229,7 @@ pub fn run_smoke(paths: &Paths) -> Result<String, String> {
             summaries: &[],
             us_session: Market::Us.session_info(now),
             lisbon_session: Market::EuronextLisbon.session_info(now),
+            next_refresh_secs: None,
             notification_status: None,
             update_status: None,
         };
@@ -287,6 +288,8 @@ pub struct VigilApp {
     summaries: Vec<AssetSummary>,
     /// Bars generation the summaries were built from.
     summaries_generation: Option<u64>,
+    /// When the current refresh cycle started, for the header countdown.
+    refresh_started: Option<Instant>,
     window_size: egui::Vec2,
     last_window_save: Instant,
     notifier: Arc<dyn Notifier>,
@@ -342,6 +345,7 @@ impl VigilApp {
             bars_generation: 0,
             summaries: Vec::new(),
             summaries_generation: None,
+            refresh_started: None,
             window_size,
             last_window_save: Instant::now(),
             notifier: Arc::new(SystemNotifier),
@@ -394,6 +398,7 @@ impl VigilApp {
             Some(Arc::clone(&self.notifier)),
             Some(formatter),
         ));
+        self.refresh_started = Some(Instant::now());
     }
 
     fn process_events(&mut self) {
@@ -410,6 +415,7 @@ impl VigilApp {
             match event {
                 Event::RefreshStarted => {
                     self.status = DataStatus::Refreshing;
+                    self.refresh_started = Some(Instant::now());
                 }
                 Event::Quotes(quotes) => {
                     let last = quotes
@@ -724,6 +730,11 @@ impl eframe::App for VigilApp {
         self.ensure_summaries();
         self.ensure_detail();
         let now = chrono::Utc::now();
+        let interval = self.config.general.refresh_seconds;
+        let next_refresh_secs = self.service.as_ref().and_then(|_| {
+            self.refresh_started
+                .map(|started| interval.saturating_sub(started.elapsed().as_secs()))
+        });
         let size = ctx.content_rect().size();
         if size.x >= 1.0 && size.y >= 1.0 {
             self.window_size = size;
@@ -752,6 +763,7 @@ impl eframe::App for VigilApp {
                 summaries: &self.summaries,
                 us_session: Market::Us.session_info(now),
                 lisbon_session: Market::EuronextLisbon.session_info(now),
+                next_refresh_secs,
                 notification_status: self.notification_status.as_deref(),
                 update_status: self.update_status.as_deref(),
             };
