@@ -2,6 +2,7 @@
 
 pub mod format;
 pub mod i18n;
+mod logos;
 pub mod screens;
 pub mod theme;
 

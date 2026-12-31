@@ -787,6 +787,33 @@ fn kind_section_label(kind: AssetKind) -> &'static str {
     }
 }
 
+/// Draw a rounded asset logo from `assets/logos/`, or a letter badge if missing.
+fn asset_logo(ui: &mut Ui, p: &Palette, symbol: &str, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let radius = CornerRadius::same((size * 0.28).round() as u8);
+    if let Some(texture) = crate::logos::texture(ui.ctx(), symbol) {
+        egui::Image::new(egui::load::SizedTexture::new(texture, rect.size()))
+            .corner_radius(radius)
+            .paint_at(ui, rect);
+    } else {
+        let painter = ui.painter();
+        painter.rect_filled(rect, radius, p.raised);
+        painter.rect_stroke(rect, radius, Stroke::new(1.0, p.border), StrokeKind::Inside);
+        let initial = symbol
+            .chars()
+            .next()
+            .map(|c| c.to_ascii_uppercase().to_string())
+            .unwrap_or_else(|| "?".to_owned());
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            initial,
+            mono_medium((size * 0.5).max(9.0)),
+            p.text_muted,
+        );
+    }
+}
+
 fn asset_card(
     ui: &mut Ui,
     p: &Palette,
@@ -806,6 +833,7 @@ fn asset_card(
                 card_frame(p).show(ui, |ui| {
                     ui.set_min_width(width - 40.0);
                     ui.horizontal(|ui| {
+                        asset_logo(ui, p, &asset.symbol, 20.0);
                         ui.label(
                             RichText::new(&asset.symbol)
                                 .size(16.0)
@@ -1005,6 +1033,7 @@ fn detail(ui: &mut Ui, p: &Palette, state: &mut UiState, view: &ViewModel<'_>, l
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
+                    asset_logo(ui, p, &asset.symbol, 30.0);
                     ui.label(
                         RichText::new(&asset.symbol)
                             .size(28.0)
@@ -1389,7 +1418,10 @@ fn alerts(ui: &mut Ui, p: &Palette, view: &ViewModel<'_>, lang: Lang) {
                     ui.end_row();
                 }
                 for rule in &view.config.alerts.asset {
-                    ui.label(RichText::new(&rule.key).strong().color(p.text));
+                    ui.horizontal(|ui| {
+                        asset_logo(ui, p, &rule.key, 18.0);
+                        ui.label(RichText::new(&rule.key).strong().color(p.text));
+                    });
                     ui.label(
                         RichText::new(
                             rule.price_above

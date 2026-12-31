@@ -1,0 +1,20 @@
+Vigil asset logos
+=================
+
+The PNG files in this folder identify the assets in the default Vigil
+watchlist:
+
+  CRYPTO/   BTC, ETH, SOL, ZEC
+  US_EQ/    AAPL, AMD, ANT, AVGO, GOOGL, IBM, META, NVDA, SNDK, SPCX, TSLA
+  PT_EQ/    CTT, EDP, GALP, PHR, RENE
+
+These files were supplied by the Vigil project owner. All names, logos and
+marks are the property of their respective owners (for example the asset
+issuer or the cryptocurrency project). They are used here only to identify
+the asset in the interface, with no endorsement, sponsorship or affiliation
+implied. The logos are not covered by the MIT license of the Vigil source
+code.
+
+The logos are embedded in the Vigil binary at build time. To remove or replace
+a logo, change the files in this folder and rebuild. Owners may ask for a logo
+to be removed; remove the file and rebuild.

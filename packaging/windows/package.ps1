@@ -62,6 +62,7 @@ foreach ($doc in @("README.md", "LICENSE", "SECURITY.md")) {
 $LicenseDir = Join-Path $Stage "licenses"
 New-Item -ItemType Directory -Force -Path $LicenseDir | Out-Null
 Copy-Item (Join-Path $Root "assets\fonts\OFL.txt") (Join-Path $LicenseDir "IBM-Plex-OFL.txt")
+Copy-Item (Join-Path $Root "assets\logos\NOTICE") (Join-Path $LicenseDir "asset-logos-NOTICE.txt")
 
 Write-Host "==> Building portable ZIP"
 $Zip = Join-Path $Dist "vigil-$Version-windows-x86_64-portable.zip"

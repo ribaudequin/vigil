@@ -49,6 +49,7 @@ install -m 0644 "$ROOT/packaging/linux/vigil.metainfo.xml" "$APPDIR/usr/share/me
 mkdir -p "$APPDIR/usr/share/doc/vigil/licenses"
 install -m 0644 "$ROOT/LICENSE" "$APPDIR/usr/share/doc/vigil/LICENSE"
 install -m 0644 "$ROOT/assets/fonts/OFL.txt" "$APPDIR/usr/share/doc/vigil/licenses/IBM-Plex-OFL.txt"
+install -m 0644 "$ROOT/assets/logos/NOTICE" "$APPDIR/usr/share/doc/vigil/licenses/asset-logos-NOTICE.txt"
 # Icon set: B smooth app icon, tray colour variants and monochrome variants.
 vigil_stage_icons "$ROOT" "$APPDIR/usr/share/vigil/icons"
 vigil_stage_hicolor "$ROOT" "$APPDIR/usr/share"

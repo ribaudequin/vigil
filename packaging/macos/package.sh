@@ -52,6 +52,7 @@ cp "$ICON_SRC/icon-256.png" "$RES/Vigil.png"
 mkdir -p "$RES/licenses"
 install -m 0644 "$ROOT/LICENSE" "$RES/LICENSE"
 install -m 0644 "$ROOT/assets/fonts/OFL.txt" "$RES/licenses/IBM-Plex-OFL.txt"
+install -m 0644 "$ROOT/assets/logos/NOTICE" "$RES/licenses/asset-logos-NOTICE.txt"
 
 # Build Vigil.icns from the selected PNGs when iconutil is available.
 if command -v iconutil >/dev/null 2>&1; then

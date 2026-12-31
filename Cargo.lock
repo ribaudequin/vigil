@@ -6967,6 +6967,7 @@ version = "0.1.0"
 dependencies = [
  "craft",
  "craft-i18n-build",
+ "png 0.17.16",
  "vigil-core",
 ]
 
