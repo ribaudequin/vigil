@@ -6,9 +6,9 @@
 
 Vigil is written in pure Rust with egui through `craft-ui` and `craft-theme`: a native window, with no Electron and no webview.
 
-> **Status:** phase 4 foundation. The workspace, configuration/isolation, SQLite cache, dark shell and live CoinGecko crypto lane are in place; stock providers, charts/indicators, alerts and the backtest arrive in the next phases.
+> **Status:** v0.2.0, the first tagged release. The Linux x86_64 AppImage and `.deb` are published; Windows and macOS packages are planned for a later release.
 
-## Planned for v1
+## Features
 
 - Configurable TOML watchlist with built-in defaults for crypto, US stocks and PSI-20.
 - CoinGecko and Yahoo Finance quotes, refreshed about every 60 seconds with jitter.
@@ -21,13 +21,13 @@ Vigil is written in pure Rust with egui through `craft-ui` and `craft-theme`: a 
 
 ## Platforms
 
-| Platform | Architecture | Planned artifacts |
+| Platform | Architecture | Artifacts |
 |---|---|---|
 | Linux | x86_64 | AppImage, `.deb` |
-| Windows | x86_64 | Installer, portable `.zip` |
-| macOS | arm64 | Native app build |
+| Windows | x86_64 | Installer, portable `.zip` (planned) |
+| macOS | arm64 | Native app build (planned) |
 
-No releases have been published yet. Each tagged release will include build artifacts and `SHA256SUMS`.
+Release `v0.2.0` includes the Linux x86_64 AppImage and `.deb`, with a `SHA256SUMS` file. Each tagged release includes build artifacts and `SHA256SUMS` for every platform it ships.
 
 ## Building from source
 

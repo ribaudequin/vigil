@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Vigil is pre-release. Security fixes target the `main` branch; older commits and pre-release builds are supported on a best-effort basis only.
+Security fixes target the `main` branch and the latest tagged release (currently `v0.2.0`). Older commits and pre-release builds are supported on a best-effort basis only.
 
 ## Reporting a vulnerability
 
