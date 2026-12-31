@@ -639,6 +639,16 @@ mod tests {
             .join(name)
     }
 
+    /// Golden fixtures may be checked out with CRLF on Windows; the CLI writes LF.
+    fn normalize_golden(text: String) -> String {
+        text.replace("\r\n", "\n")
+    }
+
+    #[test]
+    fn golden_comparison_ignores_crlf() {
+        assert_eq!(normalize_golden("a\r\nb\r\n".to_owned()), "a\nb\n");
+    }
+
     fn golden_bars() -> Vec<Bar> {
         let text = std::fs::read_to_string(testdata("bars.csv")).expect("read bars.csv");
         let mut bars = Vec::new();
@@ -688,7 +698,8 @@ mod tests {
             "--horizon-hours",
             "1,4",
         ];
-        let expected = |name: &str| std::fs::read_to_string(testdata(name)).expect(name);
+        let expected =
+            |name: &str| normalize_golden(std::fs::read_to_string(testdata(name)).expect(name));
 
         let csv =
             run_fixture(&[base.as_slice(), &["--format", "csv"]].concat(), &NO_ENV).expect("csv");
