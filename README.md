@@ -92,3 +92,7 @@ The app's **About & credits** screen is planned to show the same support options
 ## License
 
 [MIT](./LICENSE) — see the [LICENSE](LICENSE) file for details.
+
+## Fonts and credits
+
+The interface uses **IBM Plex Sans** and **IBM Plex Mono** (© IBM Corp.), licensed under the [SIL Open Font License 1.1](https://openfontlicense.org/). The fonts are embedded in the application. The license text is in [`assets/fonts/OFL.txt`](assets/fonts/OFL.txt) and ships with each package: `usr/share/doc/vigil/licenses/IBM-Plex-OFL.txt` on Linux, `licenses\IBM-Plex-OFL.txt` in the Windows portable folder and `Vigil.app/Contents/Resources/licenses/IBM-Plex-OFL.txt` on macOS.

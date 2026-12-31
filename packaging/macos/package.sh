@@ -48,6 +48,10 @@ sed "s/@VERSION@/${VERSION}/g" "$ROOT/packaging/macos/Info.plist.in" > "$CONTENT
 # B smooth app icon, tray colour variants and monochrome variants.
 vigil_stage_icons "$ROOT" "$RES/icons"
 cp "$ICON_SRC/icon-256.png" "$RES/Vigil.png"
+# Licenses for the app and the embedded IBM Plex fonts (OFL 1.1).
+mkdir -p "$RES/licenses"
+install -m 0644 "$ROOT/LICENSE" "$RES/LICENSE"
+install -m 0644 "$ROOT/assets/fonts/OFL.txt" "$RES/licenses/IBM-Plex-OFL.txt"
 
 # Build Vigil.icns from the selected PNGs when iconutil is available.
 if command -v iconutil >/dev/null 2>&1; then

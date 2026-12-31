@@ -7,7 +7,6 @@
 	Alerts	Alertas
 	Settings	Configuração
 	About	Acerca
-	Market overview	Visão geral do mercado
 	Watchlist prices, freshness and 24h change.	Preços da lista de acompanhamento, atualidade e variação de 24h.
 	Refresh	Atualizar
 	Refreshing	A atualizar
@@ -34,10 +33,8 @@
 	Waiting for the first refresh.	A aguardar a primeira atualização.
 	No cached data. Check the connection and refresh.	Sem dados em cache. Verifique a ligação e atualize.
 	Showing cached data; the last refresh failed.	A mostrar dados em cache; a última atualização falhou.
-	Data: CoinGecko · Yahoo Finance	Dados: CoinGecko · Yahoo Finance
 	Last update:	Última atualização:
 	Watchlist	A lista
-	R Refresh · C Layout · 1–5 Screens	R Atualizar · C Disposição · 1–5 Ecrãs
 	Asset detail	Detalhe do ativo
 	Select an asset on the Dashboard.	Selecione um ativo no Painel.
 	Sparkline (illustrative, 7 days)	Minigráfico (ilustrativo, 7 dias)
@@ -69,7 +66,6 @@
 	Immediate	Imediato
 	minutes	minutes
 	Back to Dashboard	Voltar ao Painel
-	Alert evaluation and history arrive in Phase 6.	A avaliação e o histórico de alertas chegam na Fase 6.
 	No alerts yet.	Ainda não existem alertas.
 	Crypto defaults:	Cripto por omissão:
 	Stock defaults:	Ações por omissão:
@@ -94,7 +90,6 @@
 	Configuration is read from config.toml. Edit it and reload.	A configuração é lida de config.toml. Edite o ficheiro e recarregue.
 	Configuration problems	Problemas de configuração
 	Configuration could not be loaded; using the last valid configuration.	A configuração não pôde ser carregada; a usar a última configuração válida.
-	About Vigil	Acerca do Vigil
 	Local-first market watch for crypto and stocks.	Observatório de mercado local para cripto e ações.
 	Version	Versão
 	Stack	Base tecnológica
@@ -102,6 +97,8 @@
 	Data sources	Fontes de dados
 	CoinGecko (crypto, keyless) and Yahoo Finance (stocks).	CoinGecko (cripto, sem chave) e Yahoo Finance (ações).
 	License	Licença
+	Fonts	Tipos de letra
+	IBM Plex Sans & Mono · SIL Open Font License 1.1	IBM Plex Sans e Mono · SIL Open Font License 1.1
 	MIT	MIT
 	© 2026 Marcelo Salvador	© 2026 Marcelo Salvador
 	Rate limited; waiting before the next refresh	Limite de pedidos atingido; a aguardar antes da próxima atualização
@@ -126,3 +123,8 @@
 	{asset} RSI {value} reached {threshold}	{asset} RSI {value} atingiu {threshold}
 	{asset} RSI {value} dropped to {threshold}	{asset} RSI {value} desceu a {threshold}
 	No published release found	Ainda não há versões publicadas
+	Workspace	Espaço de trabalho
+	Local preferences · nothing leaves your computer	Preferências locais · nada sai do teu computador
+	Last 30 days history · rules edited in config.toml	Histórico dos últimos 30 dias · regras editáveis em config.toml
+	Data provided by CoinGecko · Yahoo Finance (15 min delay in Lisbon)	Dados fornecidos por CoinGecko · Yahoo Finance (atraso de 15 min em Lisboa).
+	Not financial advice	Não é aconselhamento financeiro

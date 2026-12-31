@@ -58,6 +58,10 @@ foreach ($doc in @("README.md", "LICENSE", "SECURITY.md")) {
     $src = Join-Path $Root $doc
     if (Test-Path $src) { Copy-Item $src (Join-Path $Stage $doc) }
 }
+# OFL 1.1 license for the embedded IBM Plex fonts.
+$LicenseDir = Join-Path $Stage "licenses"
+New-Item -ItemType Directory -Force -Path $LicenseDir | Out-Null
+Copy-Item (Join-Path $Root "assets\fonts\OFL.txt") (Join-Path $LicenseDir "IBM-Plex-OFL.txt")
 
 Write-Host "==> Building portable ZIP"
 $Zip = Join-Path $Dist "vigil-$Version-windows-x86_64-portable.zip"

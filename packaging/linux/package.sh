@@ -45,6 +45,10 @@ install -m 0755 "$ROOT/packaging/linux/AppRun" "$APPDIR/AppRun"
 install -m 0644 "$ROOT/packaging/linux/vigil.desktop" "$APPDIR/vigil.desktop"
 install -m 0644 "$ROOT/packaging/linux/vigil.desktop" "$APPDIR/usr/share/applications/vigil.desktop"
 install -m 0644 "$ROOT/packaging/linux/vigil.metainfo.xml" "$APPDIR/usr/share/metainfo/io.github.vigil.Vigil.metainfo.xml"
+# Licenses shipped with the package: MIT for Vigil and OFL 1.1 for the embedded IBM Plex fonts.
+mkdir -p "$APPDIR/usr/share/doc/vigil/licenses"
+install -m 0644 "$ROOT/LICENSE" "$APPDIR/usr/share/doc/vigil/LICENSE"
+install -m 0644 "$ROOT/assets/fonts/OFL.txt" "$APPDIR/usr/share/doc/vigil/licenses/IBM-Plex-OFL.txt"
 # Icon set: B smooth app icon, tray colour variants and monochrome variants.
 vigil_stage_icons "$ROOT" "$APPDIR/usr/share/vigil/icons"
 vigil_stage_hicolor "$ROOT" "$APPDIR/usr/share"
@@ -81,8 +85,16 @@ if command -v appimagetool >/dev/null 2>&1 || [[ -n "${APPIMAGETOOL:-}" ]]; then
   TOOL="${APPIMAGETOOL:-appimagetool}"
   echo "==> Building AppImage with $TOOL"
   APPIMAGE_FILE="$DIST/vigil-${VERSION}-linux-x86_64.AppImage"
+  # Build next to the destination and rename, so the package can be rebuilt
+  # while an older copy is still running (the running file stays busy).
+  TMP_APPIMAGE="$DIST/vigil-${VERSION}-linux-x86_64.AppImage.new"
+  rm -f "$TMP_APPIMAGE"
   # The tool may be a plain extracted AppRun or an AppImage without FUSE support.
-  ARCH=x86_64 "$TOOL" "$APPDIR" "$APPIMAGE_FILE" || ARCH=x86_64 "$TOOL" --appimage-extract-and-run "$APPDIR" "$APPIMAGE_FILE"
+  if ! ARCH=x86_64 "$TOOL" "$APPDIR" "$TMP_APPIMAGE"; then
+    rm -f "$TMP_APPIMAGE"
+    ARCH=x86_64 "$TOOL" --appimage-extract-and-run "$APPDIR" "$TMP_APPIMAGE"
+  fi
+  mv -f "$TMP_APPIMAGE" "$APPIMAGE_FILE"
   echo "AppImage: $APPIMAGE_FILE"
 else
   echo "appimagetool not found; AppDir and .deb built (set APPIMAGETOOL=/path/to/appimagetool to build the AppImage)"

@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use craft::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke,
-    StrokeKind, Ui, Vec2,
+    self, Align, Align2, Color32, CornerRadius, Margin, RichText, Sense, Stroke, StrokeKind, Ui,
+    Vec2,
 };
 use vigil_core::analysis::{
     Candle, FactorKey, FactorState, IndicatorSet, SignalLabel, compute_indicators,
@@ -14,7 +14,7 @@ use vigil_core::{Asset, AssetKind, Bar, DataStatus, Quote};
 
 use crate::format;
 use crate::i18n::{Lang, resolve_language_setting, tr};
-use crate::theme::{Palette, card_frame};
+use crate::theme::{Palette, card_frame, mono_medium, sans, sans_medium, sans_semibold};
 
 /// Top-level screens reachable from the sidebar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -311,46 +311,62 @@ fn sidebar(ui: &mut Ui, p: &Palette, state: &mut UiState, lang: Lang, version: &
         .frame(
             egui::Frame::new()
                 .fill(p.sidebar)
-                .inner_margin(Margin::symmetric(14, 18)),
+                .inner_margin(Margin::symmetric(14, 20)),
         )
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                draw_brand_icon(ui, p, 34.0);
+                draw_brand_icon(ui, p, 32.0);
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.label(RichText::new("VIGIL").size(18.0).strong().color(p.text));
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(
+                        RichText::new("VIGIL")
+                            .font(sans_semibold(18.0))
+                            .color(p.text),
+                    );
                     ui.label(
                         RichText::new(tr(lang, "MARKET WATCH"))
-                            .size(9.0)
+                            .font(mono_medium(8.5))
                             .color(p.text_muted),
                     );
                 });
             });
-            ui.add_space(22.0);
-            for (index, screen) in Screen::ALL.into_iter().enumerate() {
-                let label = format!("{}   {}", index + 1, tr(lang, screen.label()));
-                if nav_button(ui, p, &label, state.screen == screen) {
+            ui.add_space(24.0);
+            ui.label(
+                RichText::new(tr(lang, "Workspace"))
+                    .font(mono_medium(9.0))
+                    .color(p.text_faint),
+            );
+            ui.add_space(8.0);
+            for screen in Screen::ALL {
+                if nav_button(
+                    ui,
+                    p,
+                    screen,
+                    tr(lang, screen.label()),
+                    state.screen == screen,
+                ) {
                     state.screen = screen;
                 }
                 ui.add_space(4.0);
             }
-            ui.add_space(24.0);
-            ui.label(
-                RichText::new(format!("VIGIL v{version}"))
-                    .size(11.0)
-                    .color(p.text_faint),
-            );
+            ui.add_space(22.0);
+            ui.separator();
             ui.add_space(8.0);
             ui.label(
-                RichText::new(tr(lang, "R Refresh · C Layout · 1–5 Screens"))
-                    .size(10.5)
+                RichText::new(format!("v{version} · MIT"))
+                    .font(mono_medium(10.0))
+                    .color(p.text_faint),
+            );
+            ui.label(
+                RichText::new("Marcelo Salvador · Bandua Studio")
+                    .font(sans(10.0))
                     .color(p.text_faint),
             );
         });
 }
 
-fn nav_button(ui: &mut Ui, p: &Palette, label: &str, selected: bool) -> bool {
+fn nav_button(ui: &mut Ui, p: &Palette, screen: Screen, label: &str, selected: bool) -> bool {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 38.0), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -358,24 +374,24 @@ fn nav_button(ui: &mut Ui, p: &Palette, label: &str, selected: bool) -> bool {
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
     });
     let fill = if selected {
-        p.accent.gamma_multiply(0.16)
+        p.accent.gamma_multiply(0.14)
     } else if response.hovered() {
         p.raised
     } else {
         Color32::TRANSPARENT
     };
     let border = if selected {
-        p.accent.gamma_multiply(0.55)
+        p.accent.gamma_multiply(0.5)
     } else {
         Color32::TRANSPARENT
     };
     if fill != Color32::TRANSPARENT {
-        ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+        ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
     }
     if border != Color32::TRANSPARENT {
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(8),
+            CornerRadius::same(10),
             Stroke::new(1.0, border),
             StrokeKind::Inside,
         );
@@ -383,7 +399,7 @@ fn nav_button(ui: &mut Ui, p: &Palette, label: &str, selected: bool) -> bool {
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(8),
+            CornerRadius::same(10),
             Stroke::new(2.0, p.accent),
             StrokeKind::Inside,
         );
@@ -395,14 +411,67 @@ fn nav_button(ui: &mut Ui, p: &Palette, label: &str, selected: bool) -> bool {
     } else {
         p.text_muted
     };
+    let icon = egui::Rect::from_min_size(
+        rect.left_center() + Vec2::new(12.0, -8.0),
+        Vec2::splat(16.0),
+    );
+    draw_nav_icon(ui.painter(), icon, screen, text_color);
     ui.painter().text(
-        rect.left_center() + Vec2::new(12.0, 0.0),
+        rect.left_center() + Vec2::new(38.0, 0.0),
         Align2::LEFT_CENTER,
         label,
-        FontId::proportional(13.0),
+        sans_medium(13.0),
         text_color,
     );
     response.clicked()
+}
+
+/// Minimal line icons for the five screens, drawn to match the sidebar mockups.
+fn draw_nav_icon(painter: &egui::Painter, rect: egui::Rect, screen: Screen, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    let o = rect.min;
+    let pt = |x: f32, y: f32| egui::pos2(o.x + x, o.y + y);
+    match screen {
+        Screen::Dashboard => {
+            for (x, y) in [(0.0, 0.0), (9.0, 0.0), (0.0, 9.0), (9.0, 9.0)] {
+                let square = egui::Rect::from_min_size(pt(x + 0.5, y + 0.5), Vec2::splat(6.0));
+                painter.rect_stroke(square, CornerRadius::same(1), stroke, StrokeKind::Inside);
+            }
+        }
+        Screen::Detail => {
+            painter.add(egui::Shape::line(
+                vec![pt(1.0, 12.0), pt(5.5, 7.5), pt(9.5, 10.0), pt(15.0, 4.0)],
+                stroke,
+            ));
+        }
+        Screen::Alerts => {
+            painter.add(egui::Shape::line(
+                vec![
+                    pt(2.5, 12.5),
+                    pt(4.5, 10.5),
+                    pt(4.5, 6.0),
+                    pt(8.0, 2.5),
+                    pt(11.5, 6.0),
+                    pt(11.5, 10.5),
+                    pt(13.5, 12.5),
+                    pt(2.5, 12.5),
+                ],
+                stroke,
+            ));
+            painter.circle_filled(pt(8.0, 14.5), 1.0, color);
+        }
+        Screen::Settings => {
+            for (y, knob) in [(3.5, 10.5), (8.0, 5.0), (12.5, 11.5)] {
+                painter.line_segment([pt(1.0, y), pt(15.0, y)], stroke);
+                painter.circle_filled(pt(knob, y), 2.0, color);
+            }
+        }
+        Screen::About => {
+            painter.circle_stroke(pt(8.0, 8.0), 6.5, stroke);
+            painter.circle_filled(pt(8.0, 4.6), 1.0, color);
+            painter.line_segment([pt(8.0, 7.2), pt(8.0, 11.5)], stroke);
+        }
+    }
 }
 
 fn header(
@@ -414,20 +483,27 @@ fn header(
     action: &mut UiAction,
 ) {
     egui::Panel::top("vigil-header")
-        .exact_size(64.0)
+        .exact_size(88.0)
         .frame(
             egui::Frame::new()
                 .fill(p.bg)
-                .inner_margin(Margin::symmetric(24, 14)),
+                .inner_margin(Margin::symmetric(24, 18)),
         )
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(tr(lang, state.screen.label()))
-                        .size(20.0)
-                        .strong()
-                        .color(p.text),
-                );
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(
+                        RichText::new(tr(lang, state.screen.label()))
+                            .font(sans_semibold(28.0))
+                            .color(p.text),
+                    );
+                    ui.label(
+                        RichText::new(screen_subtitle(state, lang, view.version))
+                            .font(sans(11.5))
+                            .color(p.text_muted),
+                    );
+                });
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     let refreshing = view.status == DataStatus::Refreshing;
                     let label = if refreshing {
@@ -437,15 +513,16 @@ fn header(
                     };
                     let button = egui::Button::new(
                         RichText::new(label)
-                            .color(if refreshing { p.text_faint } else { p.bg })
-                            .strong(),
+                            .font(sans_medium(12.5))
+                            .color(if refreshing { p.text_faint } else { p.bg }),
                     )
                     .fill(if refreshing { p.raised } else { p.accent })
                     .stroke(Stroke::new(
                         1.0,
                         if refreshing { p.border } else { p.accent },
                     ))
-                    .corner_radius(8);
+                    .corner_radius(10)
+                    .min_size(Vec2::new(0.0, 36.0));
                     if ui.add_enabled(!refreshing, button).clicked() {
                         *action = UiAction::Refresh;
                     }
@@ -454,6 +531,16 @@ fn header(
                 });
             });
         });
+}
+
+fn screen_subtitle(state: &UiState, lang: Lang, version: &str) -> String {
+    match state.screen {
+        Screen::Dashboard => tr(lang, "Watchlist prices, freshness and 24h change.").to_owned(),
+        Screen::Detail => tr(lang, "Asset detail").to_owned(),
+        Screen::Alerts => tr(lang, "Last 30 days history · rules edited in config.toml").to_owned(),
+        Screen::Settings => tr(lang, "Local preferences · nothing leaves your computer").to_owned(),
+        Screen::About => format!("VIGIL {version} · Marcelo Salvador · Bandua Studio · MIT"),
+    }
 }
 
 fn status_pill(ui: &mut Ui, p: &Palette, lang: Lang, status: DataStatus) {
@@ -474,11 +561,11 @@ fn status_pill(ui: &mut Ui, p: &Palette, lang: Lang, status: DataStatus) {
             // U+25CF glyph, so a text bullet renders as a missing-glyph box.
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
-                let (dot, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
+                let (dot, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
                 ui.painter().circle_filled(dot.center(), 3.0, color);
                 ui.label(
                     RichText::new(tr(lang, status.label_key()))
-                        .size(11.5)
+                        .font(mono_medium(10.5))
                         .color(color),
                 );
             });
@@ -490,19 +577,31 @@ fn status_bar(ui: &mut Ui, p: &Palette, lang: Lang, view: &ViewModel<'_>) {
         .resizable(false)
         .frame(
             egui::Frame::new()
-                .fill(p.sidebar)
-                .inner_margin(Margin::symmetric(16, 7)),
+                .fill(p.bg)
+                .inner_margin(Margin::symmetric(24, 10)),
         )
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(tr(lang, "Data: CoinGecko · Yahoo Finance"))
-                        .size(10.5)
-                        .color(p.text_faint),
+                    RichText::new(tr(
+                        lang,
+                        "Data provided by CoinGecko · Yahoo Finance (15 min delay in Lisbon)",
+                    ))
+                    .font(sans(10.0))
+                    .color(p.text_muted),
                 );
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(tr(lang, "Not financial advice"))
+                            .font(sans(10.0))
+                            .color(p.text_faint),
+                    );
                     if let Some(err) = view.last_error {
-                        ui.label(RichText::new(tr(lang, err)).size(10.5).color(p.warning));
+                        ui.label(
+                            RichText::new(tr(lang, err))
+                                .font(sans(10.0))
+                                .color(p.warning),
+                        );
                     }
                     ui.label(
                         RichText::new(format!(
@@ -510,7 +609,7 @@ fn status_bar(ui: &mut Ui, p: &Palette, lang: Lang, view: &ViewModel<'_>) {
                             tr(lang, "Last update:"),
                             format::time_utc(view.last_success_ts)
                         ))
-                        .size(10.5)
+                        .font(sans(10.0))
                         .color(p.text_muted),
                     );
                 });
@@ -536,16 +635,15 @@ fn section_title(ui: &mut Ui, p: &Palette, lang: Lang, title: &str, subtitle: Op
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(tr(lang, title))
-                .size(15.0)
-                .strong()
+                .font(sans_semibold(14.0))
                 .color(p.text),
         );
         if let Some(subtitle) = subtitle {
             ui.add_space(4.0);
             ui.label(
                 RichText::new(tr(lang, subtitle))
-                    .size(10.5)
-                    .color(p.text_muted),
+                    .font(mono_medium(9.5))
+                    .color(p.text_faint),
             );
         }
     });
@@ -560,19 +658,6 @@ fn dashboard(
     action: &mut UiAction,
 ) {
     ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(
-                RichText::new(tr(lang, "Market overview"))
-                    .size(24.0)
-                    .strong()
-                    .color(p.text),
-            );
-            ui.label(
-                RichText::new(tr(lang, "Watchlist prices, freshness and 24h change."))
-                    .size(12.5)
-                    .color(p.text_muted),
-            );
-        });
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             let label = match state.layout {
                 Layout::Cards => tr(lang, "Table view"),
@@ -580,10 +665,10 @@ fn dashboard(
             };
             if ui
                 .add(
-                    egui::Button::new(RichText::new(label).color(p.text))
+                    egui::Button::new(RichText::new(label).font(sans_medium(12.0)).color(p.text))
                         .fill(p.surface)
                         .stroke(Stroke::new(1.0, p.border))
-                        .corner_radius(8),
+                        .corner_radius(10),
                 )
                 .clicked()
             {
@@ -591,7 +676,7 @@ fn dashboard(
             }
         });
     });
-    ui.add_space(12.0);
+    ui.add_space(8.0);
     if let Some(warning) = view.config_warning {
         banner(
             ui,
@@ -661,17 +746,21 @@ fn dashboard(
                 };
                 section_title(ui, p, lang, kind_section_label(kind), subtitle);
                 ui.add_space(6.0);
-                let spacing = 12.0;
+                let spacing = 16.0;
                 let avail = ui.available_width();
-                let columns = if avail > 1120.0 {
+                let columns = if avail >= 1080.0 {
+                    4
+                } else if avail >= 760.0 {
                     3
-                } else if avail > 680.0 {
+                } else if avail >= 520.0 {
                     2
                 } else {
                     1
                 };
+                // Reserve one gap after every column, including the trailing one,
+                // so the row never overflows the scroll area width.
                 let card_width =
-                    ((avail - spacing * (columns - 1) as f32) / columns as f32).max(220.0);
+                    ((avail - spacing * (columns + 1) as f32) / columns as f32).max(200.0);
                 // Explicit rows give deterministic widths and click targets.
                 for row in assets.chunks(columns) {
                     ui.horizontal(|ui| {
@@ -715,7 +804,7 @@ fn asset_card(
                 ui.set_min_width(width);
                 ui.set_max_width(width);
                 card_frame(p).show(ui, |ui| {
-                    ui.set_min_width(width - 32.0);
+                    ui.set_min_width(width - 40.0);
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(&asset.symbol)
@@ -876,19 +965,17 @@ fn watchlist_table(
 
 fn detail(ui: &mut Ui, p: &Palette, state: &mut UiState, view: &ViewModel<'_>, lang: Lang) {
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(tr(lang, "Asset detail"))
-                .size(24.0)
-                .strong()
-                .color(p.text),
-        );
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             if ui
                 .add(
-                    egui::Button::new(RichText::new(tr(lang, "Back to Dashboard")).color(p.text))
-                        .fill(p.surface)
-                        .stroke(Stroke::new(1.0, p.border))
-                        .corner_radius(8),
+                    egui::Button::new(
+                        RichText::new(tr(lang, "Back to Dashboard"))
+                            .font(sans_medium(12.0))
+                            .color(p.text),
+                    )
+                    .fill(p.surface)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(10),
                 )
                 .clicked()
             {
@@ -1248,19 +1335,7 @@ fn stat(ui: &mut Ui, p: &Palette, lang: Lang, label: &str, value: &str) {
 }
 
 fn alerts(ui: &mut Ui, p: &Palette, view: &ViewModel<'_>, lang: Lang) {
-    ui.label(
-        RichText::new(tr(lang, "Alerts"))
-            .size(24.0)
-            .strong()
-            .color(p.text),
-    );
     ui.add_space(4.0);
-    ui.label(
-        RichText::new(tr(lang, "Alert evaluation and history arrive in Phase 6."))
-            .size(12.5)
-            .color(p.text_muted),
-    );
-    ui.add_space(12.0);
     card_frame(p).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.label(
@@ -1406,13 +1481,7 @@ fn settings(
     lang: Lang,
     action: &mut UiAction,
 ) {
-    ui.label(
-        RichText::new(tr(lang, "Settings"))
-            .size(24.0)
-            .strong()
-            .color(p.text),
-    );
-    ui.add_space(12.0);
+    ui.add_space(4.0);
     if let Some(warning) = view.config_warning {
         banner(
             ui,
@@ -1627,13 +1696,7 @@ fn path_row(ui: &mut Ui, p: &Palette, lang: Lang, label: &str, path: Option<&Pat
 }
 
 fn about(ui: &mut Ui, p: &Palette, view: &ViewModel<'_>, lang: Lang) {
-    ui.label(
-        RichText::new(tr(lang, "About Vigil"))
-            .size(24.0)
-            .strong()
-            .color(p.text),
-    );
-    ui.add_space(12.0);
+    ui.add_space(4.0);
     card_frame(p).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -1672,6 +1735,13 @@ fn about(ui: &mut Ui, p: &Palette, view: &ViewModel<'_>, lang: Lang) {
                         lang,
                         "CoinGecko (crypto, keyless) and Yahoo Finance (stocks).",
                     ),
+                );
+                about_row(
+                    ui,
+                    p,
+                    lang,
+                    "Fonts",
+                    tr(lang, "IBM Plex Sans & Mono · SIL Open Font License 1.1"),
                 );
                 about_row(ui, p, lang, "License", tr(lang, "MIT"));
             });
@@ -1895,10 +1965,20 @@ mod tests {
         let mut state = UiState::from_parts("about", "cards", "en", "en", None);
         let texts = render(&mut state, &detail_view(&config, &watchlist, None));
         let joined = texts.join("\n");
-        assert!(joined.contains("VIGIL v0.1.0"), "{joined}");
+        assert!(joined.contains("v0.1.0 · MIT"), "{joined}");
+        assert!(
+            joined.contains("Marcelo Salvador · Bandua Studio"),
+            "{joined}"
+        );
         assert!(!joined.contains("Phase 4"), "{joined}");
         assert!(
-            joined.contains("Data: CoinGecko · Yahoo Finance"),
+            joined.contains("Data provided by CoinGecko · Yahoo Finance (15 min delay in Lisbon)"),
+            "{joined}"
+        );
+        assert!(joined.contains("Not financial advice"), "{joined}");
+        assert!(joined.contains("Fonts"), "{joined}");
+        assert!(
+            joined.contains("IBM Plex Sans & Mono · SIL Open Font License 1.1"),
             "{joined}"
         );
         assert!(
